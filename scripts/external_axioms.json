@@ -1,0 +1,16 @@
+[
+  {
+    "name": "SSSP.External.benderFarachColtonLCA",
+    "module": "SSSP.External.StaticTreeQueries",
+    "source": "https://www3.cs.stonybrook.edu/~bender/newpub/BenderFa00-lca.pdf",
+    "theorem": "Bender and Farach-Colton (2000), The LCA Problem Revisited, Lemma 3 and Sections 4\u20134.1",
+    "scope": "Existence of a uniform static rooted-tree LCA data structure with linear preprocessing and constant query time in the word-RAM model; positive unspecified implementation constants. No assumption about this project\u2019s preprocessing implementation or forest reduction."
+  },
+  {
+    "name": "SSSP.External.benderFarachColtonLevelAncestor",
+    "module": "SSSP.External.StaticTreeQueries",
+    "source": "https://www3.cs.stonybrook.edu/~bender/newpub/2004-level.pdf",
+    "theorem": "Bender and Farach-Colton (2004), The Level Ancestor Problem Simplified, Theorem 13",
+    "scope": "Existence of a uniform static rooted-tree level-ancestor data structure with linear preprocessing and constant query time in the word-RAM model; positive unspecified implementation constants. No assumption about this project\u2019s preprocessing implementation or forest reduction."
+  }
+]

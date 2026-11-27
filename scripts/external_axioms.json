@@ -1,16 +1,16 @@
 [
   {
-    "name": "SSSP.External.benderFarachColtonLCA",
-    "module": "SSSP.External.StaticTreeQueries",
-    "source": "https://www3.cs.stonybrook.edu/~bender/newpub/BenderFa00-lca.pdf",
-    "theorem": "Bender and Farach-Colton (2000), The LCA Problem Revisited, Lemma 3 and Sections 4\u20134.1",
-    "scope": "Existence of a uniform static rooted-tree LCA data structure with linear preprocessing and constant query time in the word-RAM model; positive unspecified implementation constants. No assumption about this project\u2019s preprocessing implementation or forest reduction."
+    "name": "SSSP.External.fibonacciHeapRouting_exists",
+    "module": "SSSP.External.FibonacciHeapRouting",
+    "source": "https://www.cl.cam.ac.uk/teaching/1011/AlgorithII/1987-FredmanTar-fibonacci.pdf",
+    "theorem": "Fredman and Tarjan (1987), Fibonacci Heaps and Their Uses in Improved Network Optimization Algorithms, Theorem 1",
+    "scope": "One uniform indexed Fibonacci-heap implementation family with a single positive absolute primitive-operation overhead across all sizes. Complete backend traces include entry calls and exclude randomness; loaded size registers are returned with states. Raw amortized costs and the potential are multiplied by that overhead. The 12/40/51 constants remain derived normalized analysis units, not assumed literal instruction counts. Actual executions must retain the counted backend traces."
   },
   {
-    "name": "SSSP.External.benderFarachColtonLevelAncestor",
-    "module": "SSSP.External.StaticTreeQueries",
-    "source": "https://www3.cs.stonybrook.edu/~bender/newpub/2004-level.pdf",
-    "theorem": "Bender and Farach-Colton (2004), The Level Ancestor Problem Simplified, Theorem 13",
-    "scope": "Existence of a uniform static rooted-tree level-ancestor data structure with linear preprocessing and constant query time in the word-RAM model; positive unspecified implementation constants. No assumption about this project\u2019s preprocessing implementation or forest reduction."
+    "name": "SSSP.External.initializableArrayRouting_exists",
+    "module": "SSSP.External.InitializableArrayRouting",
+    "source": "https://arxiv.org/abs/1709.08900",
+    "theorem": "Katoh and Goto, In-Place Initializable Arrays, arXiv:1709.08900v5, Section 2 (folklore chain algorithm)",
+    "scope": "One uniform initializable word-array implementation family with a single positive absolute worst-case primitive-operation overhead across all lengths and identifier ranges. Read, write and whole-array initialization return their complete word/array/control traces, including entry calls. The one-operation interface is derived only as a normalized mathematical reference; it is not a literal raw-instruction assumption."
   }
 ]

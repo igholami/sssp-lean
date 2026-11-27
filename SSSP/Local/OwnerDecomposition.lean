@@ -2793,6 +2793,10 @@ structure OwnerDecomp (G : PosGraph) (T : SpanningTree G.toMultigraph) (b : ℕ)
   corridor_cut_spec : ∀ e ∈ cutEdges, ∃ p ∈ A, ∃ q ∈ A,
     p ≠ q ∧ e ∈ (treePath T p q).edgeList ∧ G.w e = b_T T p q ∧
     ((owner (G.u e) = p ∧ owner (G.v e) = q) ∨ (owner (G.u e) = q ∧ owner (G.v e) = p))
+  /-- The already computed word used to construct the decomposition. It survives
+  proof-only changes of the mathematical index `b`. -/
+  blockSizeWord : ℕ := b
+  blockSizeWord_eq : blockSizeWord=b :=by rfl
 
 namespace OwnerDecomp
 

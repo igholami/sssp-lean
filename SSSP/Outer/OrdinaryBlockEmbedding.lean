@@ -124,6 +124,7 @@ noncomputable def ordinaryReverseEmbeddedTreeBlock
     tree := N.tree
     isMST := N.isMST
     root := N.root
+    rooted := N.rooted
     embed := N.embed
     injective := N.injective
     range_iff := N.range_iff

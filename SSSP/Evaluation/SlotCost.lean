@@ -15,6 +15,14 @@ namespace SSSP.Evaluation
 
 open SSSP.Model SSSP.Primitives
 
+private theorem treeOverhead_scale {a b : ℝ} (h : a ≤ b) :
+    (treeQueryOverhead : ℝ) * a ≤ (treeQueryOverhead : ℝ) * b :=
+  mul_le_mul_of_nonneg_left h (Nat.cast_nonneg _)
+
+private theorem treeOverhead_ge (a : ℝ) (ha : 0 ≤ a) : a ≤ (treeQueryOverhead : ℝ) * a := by
+  have hk : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
+  simpa only [one_mul] using mul_le_mul_of_nonneg_right hk ha
+
 /-- Helper: a root in `ONH.rootOrder` has no strict ancestors in `ONH.forest`. -/
 theorem root_no_strict_anc {phys : Multigraph} {D : StateGraph phys}
     (ONH : OrderedNormalizedHierarchy D) {r : Fin ONH.K} (hr : r ∈ ONH.rootOrder) :
@@ -239,7 +247,7 @@ theorem clippedCellLoop_struct_cost {phys : Multigraph} {D : StateGraph phys}
 theorem evalOrderedNormalized_cost {phys : Multigraph} {D : StateGraph phys}
     (ONH : OrderedNormalizedHierarchy D) (initOffer : Fin D.N → WithTop ℝ) :
     ((evaluateOrderedNormalized ONH initOffer).cost : ℝ) ≤
-      8500000 * ((D.M : ℝ) + ONH.c0 * (D.N : ℝ) * tau D.N) := by
+      8500000 * (treeQueryOverhead : ℝ) * ((D.M : ℝ) + ONH.c0 * (D.N : ℝ) * tau D.N) := by
   by_cases hN0 : D.N = 0
   · simp only [evaluateOrderedNormalized, hN0, ↓reduceDIte, Comp.pure_cost, Nat.cast_zero]
     have hc0 : 0 ≤ ONH.c0 := le_trans zero_le_one ONH.c0_ge_one
@@ -250,7 +258,7 @@ theorem evalOrderedNormalized_cost {phys : Multigraph} {D : StateGraph phys}
     simp only [hN0, ↓reduceDIte, Comp.bind_cost', Comp.pure_cost, add_zero]
     set aux := (buildEvalAux ONH).val
     set st0 := (initEvalState ONH hN initOffer).val
-    have haux_c : ((buildEvalAux ONH).cost : ℝ) ≤ 1105 * ((ONH.K : ℝ) + 1) := by
+    have haux_c : ((buildEvalAux ONH).cost : ℝ) ≤ 1105 * (treeQueryOverhead : ℝ) * ((ONH.K : ℝ) + 1) := by
       exact_mod_cast buildEvalAux_cost_le ONH
     obtain ⟨cuts0, hinv0, _, hem0, hst0, hinit_c⟩ := initEvalState_spec ONH hN initOffer
     let ghost0 : GhostState ONH := { clipPt := fun _ => none, regd := fun _ => false, unregBound := fun _ _ _ => 0 }
@@ -273,39 +281,47 @@ theorem evalOrderedNormalized_cost {phys : Multigraph} {D : StateGraph phys}
     have htau : 2 ≤ tau D.N := tau_ge_two D.N
     have hN1 : (1 : ℝ) ≤ (D.N : ℝ) := by exact_mod_cast hN
     have hM_nn : (0 : ℝ) ≤ (D.M : ℝ) := Nat.cast_nonneg D.M
-    have hC0_val : evalC0 = 20000 := rfl
+    have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+    have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
     have hc0N_nn : 0 ≤ ONH.c0 * (D.N : ℝ) := mul_nonneg (by linarith) (by linarith)
     have hc0N_le : ONH.c0 * (D.N : ℝ) ≤ ONH.c0 * (D.N : ℝ) * tau D.N := by nlinarith
     have hN_le : (D.N : ℝ) ≤ ONH.c0 * (D.N : ℝ) * tau D.N := by nlinarith
     have hNtau_le : (D.N : ℝ) * tau D.N ≤ ONH.c0 * (D.N : ℝ) * tau D.N := by
       have hNt_nn : 0 ≤ (D.N : ℝ) * tau D.N := mul_nonneg (by linarith) (by linarith)
       nlinarith
+    have hkK := treeOverhead_scale hK_le
+    have hkN := treeOverhead_scale hN_le
+    have hkC := treeOverhead_scale hc0N_le
+    have hkOne := treeOverhead_scale hN1
+    have hload := treeOverhead_ge (ONH.c0 * (D.N : ℝ) * tau D.N)
+      (mul_nonneg hc0N_nn (by linarith : 0 ≤ tau D.N))
+    rw [hC0_val] at hpot0
     simp only [Nat.cast_add]
     nlinarith [haux_c, hinit_c, hpot0, hpr_c, hpot'_nn, hK_le, hro_le, hN1, hM_nn, hC0_val,
       hc0N_le, hN_le, hNtau_le]
 
 /-- **Lemma 4.7 (`lem:evaltime`) — Full End-to-End Cost Bound**:
-`evaluateHierarchy H hex initList` runs in `O(M + c0 * N * τ(N) + |links| + |initList|)` operations. -/
+`evaluateHierarchy H hex initList` runs in `O(M + c0 * N * τ(N) + |links| + |initList| + 1)` operations. -/
 theorem evalHierarchy_cost {phys : Multigraph} {D : StateGraph phys}
     (H : SeededOrderedHierarchy D) (hex : H.toOrderedHierarchy.IsExactAnc)
     (initList : List (Fin D.N × ℝ)) :
     ((evaluateHierarchy H hex initList).cost : ℝ) ≤
-      8520000 * ((D.M : ℝ) + H.c0 * (D.N : ℝ) * tau D.N + (H.links.length : ℝ) + (initList.length : ℝ)) := by
+      8520000 * (treeQueryOverhead : ℝ) * ((D.M : ℝ) + H.c0 * (D.N : ℝ) * tau D.N + (H.links.length : ℝ) + (initList.length : ℝ) + 1) := by
   unfold evaluateHierarchy
   simp only [Comp.bind_cost']
   set initOffer := (reduceInitOffers D initList).val
   set NH := (normalizeHierarchy H.toOrderedHierarchy hex).val
   set ONH := (orderChildren NH).val
-  have hred_c : ((reduceInitOffers D initList).cost : ℝ) ≤ (D.N : ℝ) + 5 * (initList.length : ℝ) := by
+  have hred_c : ((reduceInitOffers D initList).cost : ℝ) ≤ (D.N : ℝ) + 10 * (initList.length : ℝ) + 1 := by
     exact_mod_cast (reduceInitOffers_spec D initList).2.2
   have hnorm_c : ((normalizeHierarchy H.toOrderedHierarchy hex).cost : ℝ) ≤
-      4000 * (H.c0 * (D.N : ℝ) + (D.M : ℝ) + (H.links.length : ℝ)) :=
+      4000 * (treeQueryOverhead : ℝ) * (H.c0 * (D.N : ℝ) + (D.M : ℝ) + (H.links.length : ℝ)) :=
     normalizeHierarchy_cost_le H.toOrderedHierarchy hex
-  have hord_c : ((orderChildren NH).cost : ℝ) ≤ 6000 * ((D.M : ℝ) + (D.N : ℝ)) := by
+  have hord_c : ((orderChildren NH).cost : ℝ) ≤ 6000 * (treeQueryOverhead : ℝ) * ((D.M : ℝ) + (D.N : ℝ)) := by
     have h := orderChildren_cost_le NH
     exact_mod_cast h
   have heval_c : ((evaluateOrderedNormalized ONH initOffer).cost : ℝ) ≤
-      8500000 * ((D.M : ℝ) + ONH.c0 * (D.N : ℝ) * tau D.N) :=
+      8500000 * (treeQueryOverhead : ℝ) * ((D.M : ℝ) + ONH.c0 * (D.N : ℝ) * tau D.N) :=
     evalOrderedNormalized_cost ONH initOffer
   have hNH_c0 : NH.c0 = H.c0 := by
     dsimp only [NH]; unfold normalizeHierarchy
@@ -323,17 +339,23 @@ theorem evalHierarchy_cost {phys : Multigraph} {D : StateGraph phys}
   have hc0N_nn : 0 ≤ H.c0 * (D.N : ℝ) := mul_nonneg (by linarith) hN_nn
   have hc0N_le : H.c0 * (D.N : ℝ) ≤ H.c0 * (D.N : ℝ) * tau D.N := by nlinarith
   have hN_le : (D.N : ℝ) ≤ H.c0 * (D.N : ℝ) * tau D.N := by nlinarith
+  have hkN := treeOverhead_scale hN_le
+  have hkC := treeOverhead_scale hc0N_le
+  have hload := treeOverhead_ge (H.c0 * (D.N : ℝ) * tau D.N)
+    (mul_nonneg hc0N_nn (by linarith : 0 ≤ tau D.N))
+  have hkQ := treeOverhead_ge _ hQ_nn
+  have hkOne := treeOverhead_ge (1 : ℝ) (by positivity)
   simp only [Nat.cast_add]
-  linarith
+  nlinarith
 
 /-- Explicit constant-factor specialization of **Lemma 4.7 (`lem:evaltime`)** when `H.c0 ≤ 2`
-and `H.links.length ≤ 2 * (D.M + D.N)`: total cost is `≤ 34080000 * (M + N * τ(N) + Q)`. -/
+and `H.links.length ≤ 2 * (D.M + D.N)`: total cost is `≤ 34080000 * (treeQueryOverhead : ℝ) * (M + N * τ(N) + Q + 1)`. -/
 theorem evalHierarchy_cost_const {phys : Multigraph} {D : StateGraph phys}
     (H : SeededOrderedHierarchy D) (hex : H.toOrderedHierarchy.IsExactAnc)
     (initList : List (Fin D.N × ℝ))
     (hc0_le : H.c0 ≤ 2) (hlinks_le : (H.links.length : ℝ) ≤ 2 * ((D.M : ℝ) + (D.N : ℝ))) :
     ((evaluateHierarchy H hex initList).cost : ℝ) ≤
-      34080000 * ((D.M : ℝ) + (D.N : ℝ) * tau D.N + (initList.length : ℝ)) := by
+      34080000 * (treeQueryOverhead : ℝ) * ((D.M : ℝ) + (D.N : ℝ) * tau D.N + (initList.length : ℝ) + 1) := by
   have h := evalHierarchy_cost H hex initList
   have htau : 2 ≤ tau D.N := tau_ge_two D.N
   have hN_nn : (0 : ℝ) ≤ (D.N : ℝ) := Nat.cast_nonneg D.N
@@ -344,7 +366,13 @@ theorem evalHierarchy_cost_const {phys : Multigraph} {D : StateGraph phys}
     have : H.c0 * ((D.N : ℝ) * tau D.N) ≤ 2 * ((D.N : ℝ) * tau D.N) := by nlinarith
     linarith
   have h2 : (D.N : ℝ) ≤ (D.N : ℝ) * tau D.N := by nlinarith
-  linarith
+  have hk1 := treeOverhead_scale h1
+  have hk2 := treeOverhead_scale h2
+  have hkL := treeOverhead_scale hlinks_le
+  have hkM := mul_nonneg (Nat.cast_nonneg treeQueryOverhead : (0 : ℝ) ≤ _) hM_nn
+  have hkQ := mul_nonneg (Nat.cast_nonneg treeQueryOverhead : (0 : ℝ) ≤ _) hQ_nn
+  have hkNt := mul_nonneg (Nat.cast_nonneg treeQueryOverhead : (0 : ℝ) ≤ _) hNt_nn
+  nlinarith
 
 /-- **Lemma 7.7 (`lem:clip`) — Single-Root Clipped-Cell Cost Bound**:
 Visiting a single-root hierarchy with units `≤ q` across `J` consecutive external cells `[j*q, (j+1)*q)`
@@ -357,7 +385,7 @@ theorem evalClippedRoot_cost {phys : Multigraph} {D : StateGraph phys}
     (hinit_nn : ∀ x : Fin D.N, ONH.forest.IsAncestor r (ONH.leaf x) → (0 : WithTop ℝ) ≤ initOffer x)
     (hext_ge : ∀ (k : Fin J), ∀ p ∈ extOffers k, (k.val : ℝ) * q ≤ p.2) :
     ((evalClippedRoot ONH r q J initOffer extOffers).cost : ℝ) ≤
-      8500000 * ((D.M : ℝ) + ONH.c0 * (D.N : ℝ) * tau D.N + (J : ℝ) +
+      8500000 * (treeQueryOverhead : ℝ) * ((D.M : ℝ) + ONH.c0 * (D.N : ℝ) * tau D.N + (J : ℝ) +
         ∑ k : Fin J, ((extOffers k).length : ℝ)) := by
   by_cases hN0 : D.N = 0
   · simp only [evalClippedRoot, hN0, ↓reduceDIte, Comp.pure_cost, Nat.cast_zero]
@@ -370,7 +398,7 @@ theorem evalClippedRoot_cost {phys : Multigraph} {D : StateGraph phys}
     simp only [hN0, ↓reduceDIte, Comp.bind_cost', Comp.pure_cost, add_zero]
     set aux := (buildEvalAux ONH).val
     set st0 := (initEvalState ONH hN initOffer).val
-    have haux_c : ((buildEvalAux ONH).cost : ℝ) ≤ 1105 * ((ONH.K : ℝ) + 1) := by
+    have haux_c : ((buildEvalAux ONH).cost : ℝ) ≤ 1105 * (treeQueryOverhead : ℝ) * ((ONH.K : ℝ) + 1) := by
       exact_mod_cast buildEvalAux_cost_le ONH
     obtain ⟨cuts0, hinv0, htent0, _, hst0, hinit_c⟩ := initEvalState_spec ONH hN initOffer
     let ghost0 : GhostState ONH := { clipPt := fun _ => none, regd := fun _ => false, unregBound := fun _ _ _ => 0 }
@@ -395,13 +423,23 @@ theorem evalClippedRoot_cost {phys : Multigraph} {D : StateGraph phys}
     have hM_nn : (0 : ℝ) ≤ (D.M : ℝ) := Nat.cast_nonneg D.M
     have hJ_nn : (0 : ℝ) ≤ (J : ℝ) := Nat.cast_nonneg J
     have hsum_nn : 0 ≤ ∑ k : Fin J, ((extOffers k).length : ℝ) := Finset.sum_nonneg fun _ _ => Nat.cast_nonneg _
-    have hC0_val : evalC0 = 20000 := rfl
+    have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+    have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
     have hc0N_nn : 0 ≤ ONH.c0 * (D.N : ℝ) := mul_nonneg (by linarith) (by linarith)
     have hc0N_le : ONH.c0 * (D.N : ℝ) ≤ ONH.c0 * (D.N : ℝ) * tau D.N := by nlinarith
     have hN_le : (D.N : ℝ) ≤ ONH.c0 * (D.N : ℝ) * tau D.N := by nlinarith
     have hNtau_le : (D.N : ℝ) * tau D.N ≤ ONH.c0 * (D.N : ℝ) * tau D.N := by
       have hNt_nn : 0 ≤ (D.N : ℝ) * tau D.N := mul_nonneg (by linarith) (by linarith)
       nlinarith
+    have hkK := treeOverhead_scale hK_le
+    have hkN := treeOverhead_scale hN_le
+    have hkC := treeOverhead_scale hc0N_le
+    have hkOne := treeOverhead_scale hN1
+    have hkJ := treeOverhead_ge _ hJ_nn
+    have hkS := treeOverhead_ge _ hsum_nn
+    have hload := treeOverhead_ge (ONH.c0 * (D.N : ℝ) * tau D.N)
+      (mul_nonneg hc0N_nn (by linarith : 0 ≤ tau D.N))
+    rw [hC0_val] at hpot0
     simp only [Nat.cast_add]
     nlinarith [haux_c, hinit_c, hpot0, hloop_c, hpot'_nn, hK_le, hN1, hM_nn, hJ_nn, hsum_nn, hC0_val,
       hc0N_le, hN_le, hNtau_le]

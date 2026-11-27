@@ -1484,4 +1484,154 @@ theorem ufRunOps_cost_le (k : ℕ) (hk : 1 ≤ k) (ops : List (UFOp k)) :
   have hq0 : (0 : ℝ) ≤ (ops.length : ℝ) := Nat.cast_nonneg ops.length
   nlinarith
 
+/-- Linking two roots leaves every other component's representative unchanged. -/
+theorem ufLink_rootOf_of_ne {k : ℕ} {s : UFState k} (hs : UFInv s)
+    {rx ry u : Fin k} (hrx : s.parent rx = rx) (hry : s.parent ry = ry)
+    (hux : rootOf s u ≠ rx) (huy : rootOf s u ≠ ry) :
+    rootOf (ufLink s rx ry).val u = rootOf s u := by
+  unfold ufLink
+  simp only [Comp.bind_val',Comp.emit_val]
+  by_cases hsame : rx = ry
+  · simp only [hsame,decide_true,ite_true,Comp.pure_val]
+  · simp only [hsame,decide_false,Bool.false_eq_true,ite_false,Comp.bind_val',Comp.emit_val]
+    by_cases hlt1 : s.rank rx < s.rank ry
+    · simp only [hlt1,decide_true,ite_true,Comp.emit_val]
+      have h := (linkRoots_spec hs hry hrx (Ne.symm hsame) false (by simpa using hlt1)).1 u
+      simpa [hux,linkRoots] using h
+    · simp only [hlt1,decide_false,Bool.false_eq_true,ite_false,Comp.bind_val',Comp.emit_val]
+      by_cases hlt2 : s.rank ry < s.rank rx
+      · simp only [hlt2,decide_true,ite_true,Comp.emit_val]
+        have h := (linkRoots_spec hs hrx hry hsame false (by simpa using hlt2)).1 u
+        simpa [huy,linkRoots] using h
+      · simp only [hlt2,decide_false,Bool.false_eq_true,ite_false,Comp.bind_val',Comp.emit_val]
+        have hrank : s.rank ry = s.rank rx := by omega
+        have h := (linkRoots_spec hs hrx hry hsame true (by simpa using hrank)).1 u
+        simpa [huy,linkRoots] using h
+
+/-- A union preserves the representative of every component disjoint from
+both components being merged, including through both path compressions. -/
+theorem ufUnion_rootOf_of_ne {k : ℕ} {s : UFState k} (hs : UFInv s)
+    (x y u : Fin k) (hux : rootOf s u ≠ rootOf s x) (huy : rootOf s u ≠ rootOf s y) :
+    rootOf (ufUnion s x y).val u = rootOf s u := by
+  obtain ⟨hr1,_,_,hroot1,hinv1,_,_⟩ := ufFind_spec hs x
+  set s1 := (ufFind s x).val.2
+  set rx := (ufFind s x).val.1
+  obtain ⟨hr2,_,_,hroot2,hinv2,_,_⟩ := ufFind_spec hinv1 y
+  set s2 := (ufFind s1 y).val.2
+  set ry := (ufFind s1 y).val.1
+  have hroot : ∀ v, rootOf s2 v = rootOf s v := fun v => (hroot2 v).trans (hroot1 v)
+  have hrx : s2.parent rx = rx := by
+    have h : rootOf s2 x = rx := by rw [hroot x,hr1]
+    rw [← h]
+    exact rootOf_isRoot hinv2 x
+  have hry : s2.parent ry = ry := by
+    have h : rootOf s2 y = ry := by rw [hroot2 y,hr2]
+    rw [← h]
+    exact rootOf_isRoot hinv2 y
+  have hne1 : rootOf s2 u ≠ rx := by
+    rw [hroot u,hr1]
+    exact hux
+  have hne2 : rootOf s2 u ≠ ry := by
+    rw [hroot u,hr2,hroot1 y]
+    exact huy
+  change rootOf (ufLink s2 rx ry).val u = rootOf s u
+  exact (ufLink_rootOf_of_ne hinv2 hrx hry hne1 hne2).trans (hroot u)
+
+theorem ufLink_rootOf_mem {k : ℕ} {s : UFState k} (hs : UFInv s)
+    {rx ry u : Fin k} (hrx : s.parent rx = rx) (hry : s.parent ry = ry)
+    (hu : rootOf s u = rx ∨ rootOf s u = ry) :
+    rootOf (ufLink s rx ry).val u = rx ∨ rootOf (ufLink s rx ry).val u = ry := by
+  unfold ufLink
+  simp only [Comp.bind_val',Comp.emit_val]
+  by_cases hsame : rx = ry
+  · simpa only [hsame,decide_true,ite_true,Comp.pure_val] using hu
+  · simp only [hsame,decide_false,Bool.false_eq_true,ite_false,Comp.bind_val',Comp.emit_val]
+    by_cases hlt1 : s.rank rx < s.rank ry
+    · simp only [hlt1,decide_true,ite_true,Comp.emit_val]
+      have hh := (linkRoots_spec hs hry hrx (Ne.symm hsame) false (by simpa using hlt1)).1 u
+      have h : rootOf (linkRoots s ry rx false) u = rx ∨
+          rootOf (linkRoots s ry rx false) u = ry := by
+        rw [hh]
+        split_ifs
+        · exact Or.inr rfl
+        · exact hu
+      simpa [linkRoots] using h
+    · simp only [hlt1,decide_false,Bool.false_eq_true,ite_false,Comp.bind_val',Comp.emit_val]
+      by_cases hlt2 : s.rank ry < s.rank rx
+      · simp only [hlt2,decide_true,ite_true,Comp.emit_val]
+        have hh := (linkRoots_spec hs hrx hry hsame false (by simpa using hlt2)).1 u
+        have h : rootOf (linkRoots s rx ry false) u = rx ∨
+            rootOf (linkRoots s rx ry false) u = ry := by
+          rw [hh]
+          split_ifs
+          · exact Or.inl rfl
+          · exact hu
+        simpa [linkRoots] using h
+      · simp only [hlt2,decide_false,Bool.false_eq_true,ite_false,Comp.bind_val',Comp.emit_val]
+        have hrank : s.rank ry = s.rank rx := by omega
+        have hh := (linkRoots_spec hs hrx hry hsame true (by simpa using hrank)).1 u
+        have h : rootOf (linkRoots s rx ry true) u = rx ∨
+            rootOf (linkRoots s rx ry true) u = ry := by
+          rw [hh]
+          split_ifs
+          · exact Or.inl rfl
+          · exact hu
+        simpa [linkRoots] using h
+
+/-- The representative of the merged component is one of its two original
+representatives; no new representative identifier is introduced. -/
+theorem ufUnion_rootOf_mem {k : ℕ} {s : UFState k} (hs : UFInv s) (x y : Fin k) :
+    rootOf (ufUnion s x y).val x = rootOf s x ∨
+      rootOf (ufUnion s x y).val x = rootOf s y := by
+  obtain ⟨hr1,_,_,hroot1,hinv1,_,_⟩ := ufFind_spec hs x
+  set s1 := (ufFind s x).val.2
+  set rx := (ufFind s x).val.1
+  obtain ⟨hr2,_,_,hroot2,hinv2,_,_⟩ := ufFind_spec hinv1 y
+  set s2 := (ufFind s1 y).val.2
+  set ry := (ufFind s1 y).val.1
+  have hroot : ∀ v, rootOf s2 v = rootOf s v := fun v => (hroot2 v).trans (hroot1 v)
+  have hxr : rootOf s2 x = rx := by rw [hroot x,hr1]
+  have hyr : rootOf s2 y = ry := by rw [hroot2 y,hr2]
+  have hrx : s2.parent rx = rx := by
+    rw [← hxr]
+    exact rootOf_isRoot hinv2 x
+  have hry : s2.parent ry = ry := by
+    rw [← hyr]
+    exact rootOf_isRoot hinv2 y
+  have h := ufLink_rootOf_mem hinv2 hrx hry (Or.inl hxr)
+  change rootOf (ufLink s2 rx ry).val x = rootOf s x ∨
+    rootOf (ufLink s2 rx ry).val x = rootOf s y
+  simpa only [hr1,hr2,hroot1 y] using h
+
+/-- Appending a union joins exactly the two old equivalence classes. -/
+theorem ufEquiv_append_union {k : ℕ} (ops : List (UFOp k)) (x y u v : Fin k) :
+    ufEquiv (ops ++ [.union x y]) u v ↔
+      ufEquiv ops u v ∨
+      (ufEquiv ops u x ∧ ufEquiv ops v y) ∨
+      (ufEquiv ops u y ∧ ufEquiv ops v x) := by
+  have hEquiv : Equivalence (ufEquiv ops) :=
+    ⟨fun a => Relation.EqvGen.refl a,
+      fun h => Relation.EqvGen.symm _ _ h,
+      fun h1 h2 => Relation.EqvGen.trans _ _ _ h1 h2⟩
+  have hbase : ufEquiv (ops ++ [.union x y]) u v ↔
+      Relation.EqvGen (fun a b => ufEquiv ops a b ∨ (a = x ∧ b = y)) u v := by
+    constructor
+    · intro h
+      apply eqvGen_mono' (fun a b hm => ?_) h
+      rcases List.mem_append.mp hm with hold | hnew
+      · exact Or.inl (Relation.EqvGen.rel _ _ hold)
+      · have he : UFOp.union a b = UFOp.union x y := List.mem_singleton.mp hnew
+        cases he
+        exact Or.inr ⟨rfl,rfl⟩
+    · intro h
+      induction h with
+      | rel a b hab =>
+        rcases hab with hold | ⟨rfl,rfl⟩
+        · exact eqvGen_mono' (fun p q hp => List.mem_append_left _ hp) hold
+        · exact Relation.EqvGen.rel _ _ (List.mem_append_right _ (List.mem_singleton_self _))
+      | refl a => exact Relation.EqvGen.refl a
+      | symm _ _ _ ih => exact Relation.EqvGen.symm _ _ ih
+      | trans _ _ _ _ _ ih1 ih2 => exact Relation.EqvGen.trans _ _ _ ih1 ih2
+  exact hbase.trans (eqvGen_add_edge (ufEquiv ops) x y hEquiv u v)
+
 end SSSP.Primitives

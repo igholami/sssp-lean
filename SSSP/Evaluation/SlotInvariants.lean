@@ -5,6 +5,7 @@ import SSSP.Evaluation.SlotDefs
 -/
 
 set_option autoImplicit false
+set_option backward.isDefEq.respectTransparency false
 
 namespace SSSP.Evaluation
 
@@ -663,15 +664,15 @@ theorem splitRunAt_spec {phys : Multigraph} {D : StateGraph phys}
         res.2.tent (ONH.rep ((ONH.childOrder X)[t + 1]'(by omega))) ≤
           ((max b (z + ONH.S ci + ONH.gap X t) : ℝ) : WithTop ℝ)) ∧
       (splitRunAt aux X b z lo hi xMin st).cost + splitFindminSFM.remCost res.2.sfm ≤
-        10100 + splitFindminSFM.remCost st.sfm := by
+        10100 * treeQueryOverhead + splitFindminSFM.remCost st.sfm := by
   obtain ⟨t, ht, ht1, ht2, hanc_ci⟩ := ((runLeaf_spec ONH hXI hlo hhi).2.2 xMin).mp hx_in
   set ci := (ONH.childOrder X)[t]'ht
   have hp_ci : ONH.forest.parent ci = some X := (ONH.childOrder_mem X ci).mp (List.getElem_mem ht)
   have hd_ci : ONH.forest.depth ci = ONH.forest.depth X + 1 := ONH.forest.depth_parent ci X hp_ci
   have hdep_le : ONH.forest.depth X + 1 ≤ ONH.forest.depth (ONH.leaf xMin) := by
     rw [← hd_ci]; exact hanc_ci.1
-  have hla_eq : (queryLA aux.hIdx.laIdx (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le).val = ci := by
-    rw [queryLA_val]
+  have hla_eq : (aux.hIdx.queryLA (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le).val = ci := by
+    rw [TreeQueryIndex.queryLA_val]
     have hanc1 := ONH.forest.isAncestor_ancestorAt hdep_le
     have hd1 := ONH.forest.depth_ancestorAt hdep_le
     exact ONH.forest.isAncestor_of_eq_depth hanc1 hanc_ci (by omega)
@@ -959,7 +960,7 @@ theorem splitRunAt_spec {phys : Multigraph} {D : StateGraph phys}
         · rw [hdL.2.2.2.1 w hw]; exact hu
       · intro _; rw [hdL.2.2.2.2.1 hrep_em]; exact min_le_right _ _
       · have hc := hdL.2.2.2.2.2.2.2.1
-        change 1 + (1 + (1 + (2 + (decreaseLeaf (ONH.rep cL) (uL : WithTop ℝ) st1).cost))) ≤ 5020
+        change 1 + (1 + (1 + (3 + (decreaseLeaf (ONH.rep cL) (uL : WithTop ℝ) st1).cost))) ≤ 5020
         omega
     · simp only [leftComp, hlt, ↓reduceIte, Comp.pure_val, Comp.pure_cost]
       exact ⟨hinv1, rfl, rfl, fun _ => le_refl _, fun _ _ => rfl, fun _ _ hu _ => hu, fun h => False.elim h, by omega, le_refl _⟩
@@ -1017,7 +1018,7 @@ theorem splitRunAt_spec {phys : Multigraph} {D : StateGraph phys}
         · rw [hdR.2.2.2.1 w hw]; exact hu
       · intro _; rw [hdR.2.2.2.2.1 hrep_em]; exact min_le_right _ _
       · have hc := hdR.2.2.2.2.2.2.2.1
-        change 1 + (1 + (1 + (2 + (decreaseLeaf (ONH.rep cR) (uR : WithTop ℝ) st2).cost))) ≤ 5020
+        change 1 + (1 + (1 + (3 + (decreaseLeaf (ONH.rep cR) (uR : WithTop ℝ) st2).cost))) ≤ 5020
         omega
     · simp only [rightComp, hlt, ↓reduceIte, Comp.pure_val, Comp.pure_cost]
       exact ⟨hleft.1, hleft.2.1, hleft.2.2.1, fun _ => le_refl _, fun _ _ => trivial, fun _ _ hu _ => hu,
@@ -1053,7 +1054,8 @@ theorem splitRunAt_spec {phys : Multigraph} {D : StateGraph phys}
       simp only [runLeafLo, show t + 1 < (ONH.childOrder X).length by omega, ↓reduceDIte]
       exact hcc.2.2 t (by omega)
     exact ⟨hlo_next ▸ hs2.2.2.2.2.2.1 hlt, hright.2.2.2.2.2.2.1 hlt⟩
-  · have hq := queryLA_cost_le aux.hIdx.laIdx (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le
+  · have hq := aux.hIdx.queryLA_cost_le (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le
+    have hκpos := treeQueryOverhead_pos
     have hc1 := hs1.2.2.1
     have hc2 := hs2.2.2.1
     have hcL := hleft.2.2.2.2.2.2.2.1
@@ -1061,7 +1063,7 @@ theorem splitRunAt_spec {phys : Multigraph} {D : StateGraph phys}
     have hcR := hright.2.2.2.2.2.2.2.1
     have hrR := hright.2.2.2.2.2.2.2.2
     have hst1_sfm : splitFindminSFM.remCost st1.sfm = splitFindminSFM.remCost sfm2C.val := rfl
-    change (queryLA aux.hIdx.laIdx (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le).cost +
+    change (aux.hIdx.queryLA (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le).cost +
       (1 + (1 + (1 + (sfm1C.cost + (sfm2C.cost + (leftComp.cost + (rightComp.cost + 0))))))) +
       splitFindminSFM.remCost rightComp.val.sfm ≤ _
     omega
@@ -1081,8 +1083,8 @@ theorem splitRunAt_feas {phys : Multigraph} {D : StateGraph phys}
   have hp_ci : ONH.forest.parent ci = some X := (ONH.childOrder_mem X ci).mp (List.getElem_mem ht)
   have hd_ci : ONH.forest.depth ci = ONH.forest.depth X + 1 := ONH.forest.depth_parent ci X hp_ci
   have hdep_le : ONH.forest.depth X + 1 ≤ ONH.forest.depth (ONH.leaf xMin) := by rw [← hd_ci]; exact hanc_ci.1
-  have hla_eq : (queryLA aux.hIdx.laIdx (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le).val = ci := by
-    rw [queryLA_val]
+  have hla_eq : (aux.hIdx.queryLA (ONH.leaf xMin) (ONH.forest.depth X + 1) hdep_le).val = ci := by
+    rw [TreeQueryIndex.queryLA_val]
     exact ONH.forest.isAncestor_of_eq_depth (ONH.forest.isAncestor_ancestorAt hdep_le) hanc_ci
       (by rw [ONH.forest.depth_ancestorAt hdep_le, hd_ci])
   have hidx_eq : aux.childIdx ci = t := by
@@ -1192,18 +1194,18 @@ theorem initEvalState_spec {phys : Multigraph} {D : StateGraph phys}
     Comp.emitN .arrayWrite 2 (Function.update arr p (initOffer (ONH.posLeaf p)))
   have hkeys : (Comp.foldlM stepK (fun _ => ⊤) (List.finRange D.N)).val =
       (fun p => initOffer (ONH.posLeaf p)) ∧
-      (Comp.foldlM stepK (fun _ => ⊤) (List.finRange D.N)).cost = 2 * D.N := by
+      (Comp.foldlM stepK (fun _ => ⊤) (List.finRange D.N)).cost = 7 * D.N + 1 := by
     have hgen : ∀ (ps : List (Fin D.N)) (arr : Fin D.N → WithTop ℝ), ps.Nodup →
         (∀ p ∈ ps, (Comp.foldlM stepK arr ps).val p = initOffer (ONH.posLeaf p)) ∧
         (∀ p ∉ ps, (Comp.foldlM stepK arr ps).val p = arr p) ∧
-        (Comp.foldlM stepK arr ps).cost = 2 * ps.length := by
+        (Comp.foldlM stepK arr ps).cost = 7 * ps.length + 1 := by
       intro ps; induction ps with
-      | nil => intro arr _; exact ⟨(fun _ h => by cases h), fun _ _ => rfl, by simp [Comp.foldlM]⟩
+      | nil => intro arr _; rw [Fold.nil_val]; exact ⟨(fun _ h => by cases h), fun _ _ => rfl, by simp [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]⟩
       | cons q rest ih =>
         intro arr hnd
         obtain ⟨hq_not, hrest_nd⟩ := List.nodup_cons.mp hnd
         have hrec := ih (Function.update arr q (initOffer (ONH.posLeaf q))) hrest_nd
-        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.length_cons]
+        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.length_cons]
         have hstep_val : (stepK arr q).val = Function.update arr q (initOffer (ONH.posLeaf q)) := rfl
         have hstep_cost : (stepK arr q).cost = 2 := rfl
         rw [hstep_val, hstep_cost]
@@ -1267,14 +1269,14 @@ theorem initEvalState_spec {phys : Multigraph} {D : StateGraph phys}
       ValidCuts D.N cuts' ∧
       splitFindminSFM.Valid (Comp.foldlM stepSplit sfm rs).val (fun p => initOffer (ONH.posLeaf p)) cuts' ∧
       (Comp.foldlM stepSplit sfm rs).cost + splitFindminSFM.remCost (Comp.foldlM stepSplit sfm rs).val ≤
-        splitFindminSFM.remCost sfm := by
+        splitFindminSFM.remCost sfm + 5 * rs.length + 1 := by
     intro rs
     induction rs with
     | nil =>
       intro cuts sfm _ _ _ hvc hval
       simp only [List.filter_nil, List.toFinset_nil, Finset.image_empty, Finset.union_empty,
-        Comp.foldlM, Comp.pure_val, Comp.pure_cost, zero_add]
-      exact ⟨hvc, hval, le_refl _⟩
+        Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.pure_val, Comp.pure_cost, zero_add]
+      exact ⟨hvc,hval,by omega⟩
     | cons r rest ih =>
       intro cuts sfm hnd hmem hnot hvc hval
       obtain ⟨hr_not, hrest_nd⟩ := List.nodup_cons.mp hnd
@@ -1301,7 +1303,7 @@ theorem initEvalState_spec {phys : Multigraph} {D : StateGraph phys}
           simp [stepSplit, hcond]
         have hsc : (stepSplit sfm r).cost = (splitFindminSFM.split sfm ⟨ONH.leafLo r, hcond.2⟩).cost := by
           simp [stepSplit, hcond]
-        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', hsv, hsc]
+        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', hsv, hsc, List.length_cons]
         exact ⟨hrec.1, hrec.2.1, by have := hrec.2.2; omega⟩
       · have hrec := ih cuts sfm hrest_nd hrest_in (fun r' hr' => hnot r' (List.mem_cons_of_mem _ hr')) hvc hval
         have hcuts_eq : cuts ∪
@@ -1311,8 +1313,8 @@ theorem initEvalState_spec {phys : Multigraph} {D : StateGraph phys}
         rw [hcuts_eq] at hrec
         have hsv : (stepSplit sfm r).val = sfm := by simp [stepSplit, hcond]
         have hsc : (stepSplit sfm r).cost = 0 := by simp [stepSplit, hcond]
-        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', hsv, hsc, zero_add]
-        exact hrec
+        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', hsv, hsc, zero_add, List.length_cons]
+        exact ⟨hrec.1,hrec.2.1,by have bound:=hrec.2.2;omega⟩
   set sfm0 := (splitFindminSFM.init (k := D.N) (hk := hN) (fun p => initOffer (ONH.posLeaf p))).val
   have hs0_val := splitFindminSFM.init_valid (k := D.N) (hk := hN) (fun p => initOffer (ONH.posLeaf p))
   have hs0_cost := splitFindminSFM.init_cost (k := D.N) (hk := hN) (fun p => initOffer (ONH.posLeaf p))
@@ -1352,7 +1354,7 @@ theorem initEvalState_spec {phys : Multigraph} {D : StateGraph phys}
   have hfold_val : (Comp.foldlM (fun arr p => Comp.emitN .arrayWrite 2 (Function.update arr p (initOffer (ONH.posLeaf p))))
       (fun _ => ⊤) (List.finRange D.N)).val = (fun p => initOffer (ONH.posLeaf p)) := hkeys.1
   have hfold_cost : (Comp.foldlM (fun arr p => Comp.emitN .arrayWrite 2 (Function.update arr p (initOffer (ONH.posLeaf p))))
-      (fun _ => ⊤) (List.finRange D.N)).cost = 2 * D.N := hkeys.2
+      (fun _ => ⊤) (List.finRange D.N)).cost = 7 * D.N + 1 := hkeys.2
   refine ⟨cuts0, ?_, ?_, ?_, ?_, ?_⟩
   · unfold initEvalState
     simp only [Comp.bind_val', Comp.pure_val]
@@ -1375,23 +1377,29 @@ theorem initEvalState_spec {phys : Multigraph} {D : StateGraph phys}
     set cI := (splitFindminSFM.init (k := D.N) (hk := hN) (fun p => initOffer (ONH.posLeaf p))).cost
     set cS := (Comp.foldlM stepSplit sfm0 ONH.rootOrder).cost
     set rcF := splitFindminSFM.remCost (Comp.foldlM stepSplit sfm0 ONH.rootOrder).val
-    have hsp_c : cS + rcF ≤ splitFindminSFM.remCost sfm0 := hsp.2.2
+    have hsp_c : cS + rcF ≤ splitFindminSFM.remCost sfm0 + 5 * ONH.rootOrder.length + 1 := hsp.2.2
+    have rootLength : ONH.rootOrder.length ≤ ONH.K := by
+      simpa only [Fintype.card_fin] using ONH.rootOrder_nodup.length_le_card
+    have hierarchySize : ONH.K ≤ 2*D.N:=ONH.K_le
     have hsfm0_rc : splitFindminSFM.remCost sfm0 =
         splitFindminSFM.remCost (splitFindminSFM.init (k := D.N) (hk := hN) (fun p => initOffer (ONH.posLeaf p))).val := rfl
     have hs0_c : cI + splitFindminSFM.remCost sfm0 ≤ D.N * splitFindminSFM.budgetPerElem D.N := by
       rw [hsfm0_rc]; exact hs0_cost
-    have hnat : 2 * D.N + (cI + cS) + rcF ≤ 2 * D.N + D.N * splitFindminSFM.budgetPerElem D.N := by omega
-    have hcast : ((2 * D.N + (cI + cS) : ℕ) : ℝ) + (rcF : ℝ) ≤
-        2 * (D.N : ℝ) + (D.N : ℝ) * (splitFindminSFM.budgetPerElem D.N : ℝ) := by
-      have h1 : ((2 * D.N + (cI + cS) + rcF : ℕ) : ℝ) ≤
-          ((2 * D.N + D.N * splitFindminSFM.budgetPerElem D.N : ℕ) : ℝ) := by exact_mod_cast hnat
-      push_cast at h1 ⊢; linarith only [h1]
-    have hbud := sfm_budget_le hN
-    push_cast at hbud
-    have htau2 := tau_ge_two D.N
-    have hN_nn : (0 : ℝ) ≤ (D.N : ℝ) := Nat.cast_nonneg D.N
-    change ((2 * D.N + (cI + cS) : ℕ) : ℝ) + (rcF : ℝ) ≤ 5010 * (D.N : ℝ) * tau D.N
-    nlinarith only [hcast, hbud, htau2, hN_nn]
+    have hnat : 7*D.N+1+(cI+cS)+rcF ≤ 17*D.N+2+D.N*splitFindminSFM.budgetPerElem D.N := by omega
+    have hcast : ((7*D.N+1+(cI+cS) : ℕ) : ℝ)+(rcF : ℝ) ≤
+        17*(D.N : ℝ)+2+(D.N : ℝ)*(splitFindminSFM.budgetPerElem D.N : ℝ) := by
+      have cast : ((7*D.N+1+(cI+cS)+rcF : ℕ) : ℝ) ≤
+          ((17*D.N+2+D.N*splitFindminSFM.budgetPerElem D.N : ℕ) : ℝ) := by exact_mod_cast hnat
+      push_cast at cast ⊢
+      linarith only [cast]
+    have budget:=sfm_budget_le hN
+    push_cast at budget
+    have nPositive : (1 : ℝ) ≤ (D.N : ℝ) := by exact_mod_cast hN
+    have tauBound : 2*(D.N : ℝ) ≤ (D.N : ℝ)*tau D.N := by
+      simpa only [mul_comm (D.N : ℝ) 2] using
+        mul_le_mul_of_nonneg_left (tau_ge_two D.N) (Nat.cast_nonneg D.N)
+    change ((7*D.N+1+(cI+cS) : ℕ) : ℝ)+(rcF : ℝ) ≤ 5010*(D.N : ℝ)*tau D.N
+    nlinarith only [hcast,budget,nPositive,tauBound]
 
 /-! ## Section 6: Unified Alignment, Structural Invariant & Amortized Potential (Lemma 4.7 & Lemma 7.7 Cost) -/
 

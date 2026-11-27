@@ -92,7 +92,7 @@ theorem scanZipper_struct_cost_protected {phys : Multigraph} {D : StateGraph phy
   | succ fuel ih =>
     intro doneRev todo cuts st ghost onStack _ hmeas hinv hg hstack hstack_strict hclip_todo hclip_all hX_not hclean hpv hzg hf hlife hbefore havail hcap hdone
     have hnuX : 0 < ONH.nu X := ONH.nu_pos X hXI
-    have hC0_pos : (0 : ℝ) < evalC0 := by unfold evalC0; norm_num
+    have hC0_pos : (0 : ℝ) < evalC0 := by have := evalC0_ge; linarith
     have hrun_in_X : ∀ lo hi, lo ≤ hi → hi < (ONH.childOrder X).length →
         ONH.leafLo X ≤ runLeafLo ONH X lo ∧ runLeafHi ONH X hi ≤ ONH.leafHi X := by
       intro lo hi hlo hhi
@@ -297,7 +297,8 @@ theorem scanZipper_struct_cost_protected {phys : Multigraph} {D : StateGraph phy
           simp only [List.map_cons, List.sum_cons] at hpot ⊢
           have hcq : ((queryRunMin aux X lo st).cost : ℝ) ≤ 5005 := by exact_mod_cast hq.2
           have hcc : ((checkDue u' v' cap' ke.key).cost : ℝ) ≤ 4 := by exact_mod_cast hcd.2
-          have hC0_val : evalC0 = 20000 := rfl
+          have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+          have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
           push_cast; linarith
         | some z =>
           -- SPLIT at `xMin = ONH.posLeaf ke.idx`!
@@ -854,10 +855,11 @@ theorem scanZipper_struct_cost_protected {phys : Multigraph} {D : StateGraph phy
             have hcq : ((queryRunMin aux X lo st).cost : ℝ) ≤ 5005 := by exact_mod_cast hq.2
             have hcc : ((checkDue u' v' cap' ke.key).cost : ℝ) ≤ 4 := by exact_mod_cast hcd.2
             have hcsp : ((splitRunAt aux X b z lo hi xMin st).cost : ℝ) + (splitFindminSFM.remCost st1.sfm : ℝ) ≤
-                10100 + (splitFindminSFM.remCost st.sfm : ℝ) := by exact_mod_cast hsp_cost
-            have hC0_val : evalC0 = 20000 := rfl
+                10100 * (treeQueryOverhead : ℝ) + (splitFindminSFM.remCost st.sfm : ℝ) := by exact_mod_cast hsp_cost
+            have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+            have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
             push_cast
-            linarith only [hpot, hpot_drop, hnp_pot, hpp_nn, hcq, hcc, hcsp, hC0_val]
+            linarith only [hpot, hpot_drop, hnp_pot, hpp_nn, hcq, hcc, hcsp, hC0_val, hκ]
       | reg c =>
         -- Registered child `.reg c`: call `visitChild c u' v' cap' (some b) st`!
         have hmem_p : EvalPiece.reg c ∈ doneRev.reverse ++ (.reg c :: rest) := by simp
@@ -1229,9 +1231,10 @@ theorem scanZipper_struct_cost_protected {phys : Multigraph} {D : StateGraph phy
             exact (h6 y hy).trans (hem_out1 y hnot_c)
           · rw [hdone_pot_eq, hrest_pot_eq] at hpot
             simp only [List.map_cons, List.sum_cons]
-            have hC0_val : evalC0 = 20000 := rfl
+            have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+            have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
             push_cast
-            linarith only [hpot, hcost1, hpot_c_ge, hC0_val]
+            linarith only [hpot, hcost1, hpot_c_ge, hC0_val, hκ]
         | live sl1 ex1 ps1 =>
           have hdone1 : ProtectedDone H ONH st1 X v' (.reg c :: doneRev) := by
             intro q hq
@@ -1382,9 +1385,10 @@ theorem scanZipper_struct_cost_protected {phys : Multigraph} {D : StateGraph phy
             exact (h6 y hy).trans (hem_out1 y hnot_c)
           · simp only [List.map_cons, List.sum_cons] at hpot ⊢
             rw [hdone_pot_eq, hrest_pot_eq] at hpot
-            have hC0_val : evalC0 = 20000 := rfl
+            have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+            have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
             push_cast
-            linarith only [hpot, hcost1, hdrop_c, hC0_val]
+            linarith only [hpot, hcost1, hdrop_c, hC0_val, hκ]
 
 
 

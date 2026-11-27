@@ -1,7 +1,9 @@
 import SSSP.Primitives.SplitFindmin
 import SSSP.Model.CostModel
+import SSSP.Primitives.FoldProperties
 import Mathlib.Tactic
 set_option autoImplicit false
+set_option backward.isDefEq.respectTransparency false
 namespace SSSP.Outer
 open SSSP.Model SSSP.Primitives
 noncomputable def reduceSeedOffers (n : ℕ)
@@ -20,7 +22,7 @@ theorem reduceSeedOffers_spec (n : ℕ)
     (∀ (x : Fin n) (v : ℝ), (x, v) ∈ initList → res x ≤ (v : WithTop ℝ)) ∧
     (∀ (x : Fin n) (c : WithTop ℝ),
       (∀ (v : ℝ), (x, v) ∈ initList → c ≤ (v : WithTop ℝ)) → c ≤ res x) ∧
-    (reduceSeedOffers n initList).cost ≤ n + 5 * initList.length := by
+    (reduceSeedOffers n initList).cost ≤ n + 10 * initList.length+1 := by
   let step : (Fin n → WithTop ℝ) → Fin n × ℝ → Comp (Fin n → WithTop ℝ) :=
     fun arr item =>
       Comp.bind (Comp.emit .arrayRead (arr item.1)) fun cur =>
@@ -31,11 +33,12 @@ theorem reduceSeedOffers_spec (n : ℕ)
       (∀ x, r x ≤ arr x) ∧
       (∀ x v, (x, v) ∈ ls → r x ≤ (v : WithTop ℝ)) ∧
       (∀ x c, c ≤ arr x → (∀ v, (x, v) ∈ ls → c ≤ (v : WithTop ℝ)) → c ≤ r x) ∧
-      (Comp.foldlM step arr ls).cost = 5 * ls.length := by
+      (Comp.foldlM step arr ls).cost = 10 * ls.length+1 := by
     intro ls
     induction ls with
     | nil =>
       intro arr
+      simp only [Fold.nil_val]
       exact ⟨fun _ => le_refl _, (fun _ _ h => by cases h), fun _ _ h _ => h, by simp [Comp.foldlM]⟩
     | cons hd tl ih =>
       intro arr
@@ -44,8 +47,14 @@ theorem reduceSeedOffers_spec (n : ℕ)
       have hsc : (step arr hd).cost = 5 := by
         simp only [step, Comp.bind_cost', Comp.emit_cost, KeyEntry.compWithTopMin_cost]
       have hrec := ih (step arr hd).val
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.length_cons]
-      refine ⟨?_, ?_, ?_, by omega⟩
+      simp only [Fold.cons_val,List.length_cons]
+      have hcost : (Comp.foldlM step arr (hd::tl)).cost=10*(tl.length+1)+1 :=by
+        rw [Comp.foldlM]
+        simp only [Comp.bind_cost',Comp.emit_bindProduced_cost,Comp.emit_cost,Comp.emit_val]
+        rw [hsc]
+        have hh:=hrec.2.2.2
+        omega
+      refine ⟨?_, ?_, ?_, hcost⟩
       · intro x
         refine (hrec.1 x).trans ?_
         rw [hsv]
@@ -90,7 +99,7 @@ theorem reduceTopSeedOffers_spec (n : ℕ)
     (∀ (x : Fin n) (v : WithTop ℝ), (x, v) ∈ initList → res x ≤ (v : WithTop ℝ)) ∧
     (∀ (x : Fin n) (c : WithTop ℝ),
       (∀ (v : WithTop ℝ), (x, v) ∈ initList → c ≤ (v : WithTop ℝ)) → c ≤ res x) ∧
-    (reduceTopSeedOffers n initList).cost ≤ n + 5 * initList.length := by
+    (reduceTopSeedOffers n initList).cost ≤ n + 10 * initList.length+1 := by
   let step : (Fin n → WithTop ℝ) → Fin n × WithTop ℝ → Comp (Fin n → WithTop ℝ) :=
     fun arr item =>
       Comp.bind (Comp.emit .arrayRead (arr item.1)) fun cur =>
@@ -101,11 +110,12 @@ theorem reduceTopSeedOffers_spec (n : ℕ)
       (∀ x, r x ≤ arr x) ∧
       (∀ x v, (x, v) ∈ ls → r x ≤ (v : WithTop ℝ)) ∧
       (∀ x c, c ≤ arr x → (∀ v, (x, v) ∈ ls → c ≤ (v : WithTop ℝ)) → c ≤ r x) ∧
-      (Comp.foldlM step arr ls).cost = 5 * ls.length := by
+      (Comp.foldlM step arr ls).cost = 10 * ls.length+1 := by
     intro ls
     induction ls with
     | nil =>
       intro arr
+      simp only [Fold.nil_val]
       exact ⟨fun _ => le_refl _, (fun _ _ h => by cases h), fun _ _ h _ => h, by simp [Comp.foldlM]⟩
     | cons hd tl ih =>
       intro arr
@@ -114,8 +124,14 @@ theorem reduceTopSeedOffers_spec (n : ℕ)
       have hsc : (step arr hd).cost = 5 := by
         simp only [step, Comp.bind_cost', Comp.emit_cost, KeyEntry.compWithTopMin_cost]
       have hrec := ih (step arr hd).val
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.length_cons]
-      refine ⟨?_, ?_, ?_, by omega⟩
+      simp only [Fold.cons_val,List.length_cons]
+      have hcost : (Comp.foldlM step arr (hd::tl)).cost=10*(tl.length+1)+1 :=by
+        rw [Comp.foldlM]
+        simp only [Comp.bind_cost',Comp.emit_bindProduced_cost,Comp.emit_cost,Comp.emit_val]
+        rw [hsc]
+        have hh:=hrec.2.2.2
+        omega
+      refine ⟨?_, ?_, ?_, hcost⟩
       · intro x
         refine (hrec.1 x).trans ?_
         rw [hsv]
@@ -143,6 +159,43 @@ theorem reduceTopSeedOffers_spec (n : ℕ)
   change n + (Comp.foldlM step (fun _ => ⊤) initList).cost ≤ _
   omega
 
+
+
+theorem reduceSeedOffers_attained {n : ℕ} (offers : List (Fin n × ℝ)) (x : Fin n) (d : ℝ)
+    (hd : (reduceSeedOffers n offers).val x = (d : WithTop ℝ)) : (x,d) ∈ offers := by
+  classical
+  let S := offers.toFinset.filter fun p => p.1 = x
+  have hs : S.Nonempty := by
+    by_contra hn
+    have hempty : S = ∅ := Finset.not_nonempty_iff_eq_empty.mp hn
+    have ht := (reduceSeedOffers_spec n offers).2.1 x (⊤ : WithTop ℝ) (by
+      intro value hv
+      have hm : (x,value) ∈ S := Finset.mem_filter.mpr ⟨List.mem_toFinset.mpr hv,rfl⟩
+      rw [hempty] at hm
+      cases hm)
+    rw [hd] at ht
+    simpa using ht
+  let values := S.image Prod.snd
+  have hv : values.Nonempty := hs.image _
+  let m := values.min' hv
+  have hmm : m ∈ values := Finset.min'_mem values hv
+  obtain ⟨p,hp,hpm⟩ := Finset.mem_image.mp hmm
+  have hpx := (Finset.mem_filter.mp hp).2
+  have hpl := List.mem_toFinset.mp (Finset.mem_filter.mp hp).1
+  have hmOffer : (x,m) ∈ offers := by
+    rcases p with ⟨px,pv⟩
+    dsimp only at hpx hpm
+    simpa only [hpx,hpm] using hpl
+  have hupper := (reduceSeedOffers_spec n offers).1 x m hmOffer
+  have hlower : (m : WithTop ℝ) ≤ (reduceSeedOffers n offers).val x := by
+    apply (reduceSeedOffers_spec n offers).2.1 x (m : WithTop ℝ)
+    intro value hvalue
+    have hmem : (x,value) ∈ S := Finset.mem_filter.mpr ⟨List.mem_toFinset.mpr hvalue,rfl⟩
+    have himage : value ∈ values := Finset.mem_image_of_mem Prod.snd hmem
+    exact WithTop.coe_le_coe.mpr (Finset.min'_le values value himage)
+  have heq := (le_antisymm hlower hupper).trans hd
+  have hmd : m = d := WithTop.coe_inj.mp heq
+  simpa only [hmd] using hmOffer
 
 
 end SSSP.Outer

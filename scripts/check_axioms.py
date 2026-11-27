@@ -40,7 +40,7 @@ def visit(module):
     seen.add(module)
     for dependency in re.findall(r'^import\s+(\S+)', modules[module].read_text(), re.M):
         visit(dependency)
-visit('SSSP')
+visit('SSSP.All')
 if set(modules) != seen:
     raise SystemExit(f'Modules outside library imports: {sorted(set(modules) - seen)}')
 with tempfile.TemporaryDirectory(prefix='sssp-audit-') as directory:
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='sssp-audit-') as directory:
         f'(fun idx => env.header.moduleNames[idx.toNat]! == `{entry["module"]}) do\n'
         f'    throwError "Manifest axiom module mismatch: {entry["name"]}"'
         for entry in manifest)
-    code = '''import SSSP
+    code = '''import SSSP.All
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 open Lean Elab Command in
@@ -77,13 +77,14 @@ EXTERNAL_AXIOM_INVENTORY
             throwError "Unexpected axiom {ax} in {name}"
         count := count + 1
   logInfo m!"Checked {count} project theorems: standard axioms and individually listed external results only."
+#print axioms SSSP.main
 #print axioms SSSP.theorem_main
 #print axioms SSSP.paper_main
 '''
     audit.write_text(code.replace('ALLOWED_EXTERNAL_AXIOMS', allowed)
                      .replace('EXTERNAL_AXIOM_INVENTORY', inventory))
     subprocess.run(['lake', 'env', 'lean', '-j4', str(audit)], cwd=root, check=True)
-print(f'{len(sources)} final modules import-reachable from SSSP.')
+print(f'{len(sources)} final modules import-reachable from SSSP.All.')
 
 for entry in manifest:
     print(f"External assumption: {entry['name']} — {entry['theorem']} — {entry['source']}")

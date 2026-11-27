@@ -21,7 +21,7 @@ noncomputable def rootValueStep {n : ℕ} (parent : Fin n → Option (Fin n))
 
 theorem rootValueStep_cost {n : ℕ} (parent : Fin n → Option (Fin n))
     (weight : Fin n → ℝ) (v : Fin n) (labels) :
-    (rootValueStep parent weight v labels).cost ≤ 9 := by
+    (rootValueStep parent weight v labels).cost ≤ 10 := by
   unfold rootValueStep
   simp only [Comp.bind_cost', Comp.emit_cost, Comp.emit_val]
   cases parent v <;> simp [Comp.bind_cost', Comp.emit_cost, Comp.emit_val, Comp.realAdd_cost,
@@ -35,7 +35,7 @@ noncomputable def rootValueLoop {n : ℕ} (parent : Fin n → Option (Fin n))
 
 theorem rootValueLoop_cost {n : ℕ} (parent : Fin n → Option (Fin n))
     (weight : Fin n → ℝ) (order : List (Fin n)) (labels) :
-    (rootValueLoop parent weight order labels).cost ≤ 9 * order.length := by
+    (rootValueLoop parent weight order labels).cost ≤ 10 * order.length := by
   induction order generalizing labels with
   | nil => simp [rootValueLoop, Comp.pure_cost]
   | cons v rest ih =>
@@ -163,7 +163,7 @@ theorem rootValuesFromOrder_correct {G : Multigraph} {T : SpanningTree G} {root 
 theorem rootValuesFromOrder_cost {G : Multigraph} {T : SpanningTree G} {root : Fin G.n}
     (rooted : RootedWeightedTree T root) (order : List (Fin G.n))
     (hperm : order.Perm (List.finRange G.n)) :
-    (rootValuesFromOrder rooted order).cost ≤ 11 * G.n + 1 := by
+    (rootValuesFromOrder rooted order).cost ≤ 12 * G.n + 1 := by
   have hh := rootValueLoop_cost rooted.forest.parent rooted.weight order
     ((fun _ => (0 : ℝ)), (fun _ => (0 : ℝ)))
   have hlen : order.length = G.n := by simpa only [List.length_finRange] using hperm.length_eq

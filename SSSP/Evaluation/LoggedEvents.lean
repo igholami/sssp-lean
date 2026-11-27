@@ -26,7 +26,7 @@ theorem splitRunAt_emitted_status_eq {phys : Multigraph} {D : StateGraph phys}
   dsimp only
   by_cases hdep : ONH.forest.depth X + 1 ≤ ONH.forest.depth (ONH.leaf x)
   · simp only [hdep, ↓reduceDIte, Comp.bind_val', Comp.emit_val]
-    generalize hc : (queryLA aux.hIdx.laIdx (ONH.leaf x) (ONH.forest.depth X + 1) hdep).val = ci
+    generalize hc : (aux.hIdx.queryLA (ONH.leaf x) (ONH.forest.depth X + 1) hdep).val = ci
     by_cases hL : lo < aux.childIdx ci <;>
       by_cases hR : aux.childIdx ci < hi <;>
       cases hcl : aux.childArr X (aux.childIdx ci - 1) <;>

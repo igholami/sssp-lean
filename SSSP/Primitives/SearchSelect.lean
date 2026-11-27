@@ -1725,6 +1725,24 @@ theorem countingSort_stable {α : Type} (k : ℕ) (key : α → Fin k) (xs : Lis
         rw [hhead, List.nil_append, ih hrest_nd hj_rest]
   exact hgen (List.finRange k) (List.nodup_finRange k) (List.mem_finRange j)
 
+/-- Semantic bucket-list characterization used to verify the separately
+implemented retained scalar-handle counting sort. This theorem evaluates no
+bucket list on that implementation's executed path. -/
+theorem countingSort_reference_value {α : Type} (k : ℕ) (key : α→Fin k) (xs : List α) :
+    (countingSort k key xs).val=
+      (List.finRange k).flatMap (fun j=>xs.filter (fun x=>decide (key x=j))) :=by
+  simp only [countingSort,Comp.bind_val',Comp.emitN_val]
+  congr 1
+  funext j
+  exact (placeBuckets_spec key xs).1 j
+
+theorem countingSort_cost_eq {α : Type} (k : ℕ) (key : α → Fin k) (xs : List α) :
+    (countingSort k key xs).cost = 5 * k + 7 * xs.length := by
+  unfold countingSort
+  simp only [Comp.bind_cost', Comp.emitN_cost]
+  rw [countKeys_cost, prefixSums_cost, (placeBuckets_spec key xs).2, List.length_finRange]
+  omega
+
 theorem countingSort_cost_le {α : Type} (k : ℕ) (key : α → Fin k) (xs : List α) :
     (countingSort k key xs).cost ≤ 7 * (xs.length + k) := by
   unfold countingSort

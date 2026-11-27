@@ -143,8 +143,8 @@ theorem classifyRadius_correct (u v : Fin (auxGraph D cert).n)
 theorem classifyRadius_cost (v : Fin (auxGraph D cert).n)
     (table : RadiusGridTable D cert v) (r R : ℝ) (finger jump : ℕ) :
     (classifyRadius D cert v table r R finger jump).cost ≤
-      6 + 6 * (Nat.clog 2 (2 * (jump + 2) + 1) + 1) +
-        6 * (Nat.clog 2 (2 * (jump + 8) + 1) + 1) := by
+      40 + 23 * (Nat.clog 2 (2 * (jump + 2) + 2) + 1) +
+        23 * (Nat.clog 2 (2 * (jump + 8) + 2) + 1) := by
   have hq := fingerSearch_cost (radiusGridTest table.len table.entry r 6)
     4 finger (jump + 2) (table.len - 7) (radiusGridTest_cost _ _ _ _)
   have hu := fingerSearch_cost (radiusGridTest table.len table.entry R 0)

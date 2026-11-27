@@ -342,12 +342,29 @@ theorem atomSubgraph_connected (x : Fin (auxGraph D cert).n) :
     ext; exact List.Nodup.idxOf_getElem (atomVertList_nodup D cert x) b.val b.isLt
   rwa [ha_eq, hb_eq] at hr
 
-/-- Canonical spanning tree `T_Y` of defining edges on an atom `Y = atomOf D cert x`. -/
+/-- Compute the canonical defining-edge spanning tree used by an atom.
+The minimum-spanning-tree routine returns its actual selected edge set. -/
+noncomputable def buildAtomSpanningTree (x : Fin (auxGraph D cert).n) :
+    Comp (SpanningTree (atomSubgraph D cert x)) :=
+  buildMST (atomSubgraph D cert x) (atomSubgraph_connected D cert x)
+    (by change 1 ≤ (atomVertList D cert x).length
+        rw [atomVertList_length]; exact Finset.card_pos.mpr (atomOf_nonempty D cert x))
+
+/-- Canonical defining-edge tree, identified with the computed tree above. -/
 noncomputable def atomSpanningTree (x : Fin (auxGraph D cert).n) :
     SpanningTree (atomSubgraph D cert x) :=
-  Nonempty.some (exists_spanningTree (atomSubgraph D cert x) (atomSubgraph_connected D cert x)
-    (by change 1 ≤ (atomVertList D cert x).length
-        rw [atomVertList_length]; exact Finset.card_pos.mpr (atomOf_nonempty D cert x)))
+  (buildAtomSpanningTree D cert x).val
+
+@[simp] theorem buildAtomSpanningTree_val (x : Fin (auxGraph D cert).n) :
+    (buildAtomSpanningTree D cert x).val = atomSpanningTree D cert x := rfl
+
+theorem buildAtomSpanningTree_cost (x : Fin (auxGraph D cert).n) :
+    ((buildAtomSpanningTree D cert x).cost : ℝ) ≤
+      2000 * (((atomSubgraph D cert x).m : ℝ) +
+        ((atomSubgraph D cert x).n : ℝ) * tau (atomSubgraph D cert x).n) :=
+  buildMST_cost _ _ _
+
+attribute [irreducible] atomSpanningTree
 
 /-- Total weight `L_Y` of the spanning tree of defining edges of atom `Y = atomOf x`. -/
 noncomputable def atomTreeWeight (x : Fin (auxGraph D cert).n) : ℝ :=

@@ -305,7 +305,7 @@ theorem extractMinEmitted_spec {phys : Multigraph} (D : StateGraph phys)
     (∀ x : Fin D.N, res (D.proj x) ≤ emitted x) ∧
     (∀ (v : Fin phys.n) (c : WithTop ℝ),
       (∀ x : Fin D.N, D.proj x = v → c ≤ emitted x) → c ≤ res v) ∧
-    (extractMinEmitted D emitted).cost ≤ phys.n + 5 * D.N := by
+    (extractMinEmitted D emitted).cost ≤ phys.n + 10 * D.N + 1 := by
   let step : (Fin phys.n → WithTop ℝ) → Fin D.N → Comp (Fin phys.n → WithTop ℝ) :=
     fun arr x =>
       let v := D.proj x
@@ -318,12 +318,13 @@ theorem extractMinEmitted_spec {phys : Multigraph} (D : StateGraph phys)
       (∀ v, r v ≤ arr v) ∧
       (∀ x ∈ ls, r (D.proj x) ≤ emitted x) ∧
       (∀ v c, c ≤ arr v → (∀ x ∈ ls, D.proj x = v → c ≤ emitted x) → c ≤ r v) ∧
-      (Comp.foldlM step arr ls).cost ≤ 5 * ls.length := by
+      (Comp.foldlM step arr ls).cost ≤ 10 * ls.length + 1 := by
     intro ls
     induction ls with
     | nil =>
       intro arr
-      exact ⟨fun _ => le_refl _, (fun _ h => by cases h), fun _ _ h _ => h, by simp [Comp.foldlM]⟩
+      simp only [Comp.foldlM,Comp.bind_val',Comp.emit_val]
+      exact ⟨fun _ => le_refl _, (fun _ h => by cases h), fun _ _ h _ => h, by simp [Comp.bind_cost',Comp.emit_cost]⟩
     | cons hd tl ih =>
       intro arr
       have hsv : (step arr hd).val = Function.update arr (D.proj hd) (min (arr (D.proj hd)) (emitted hd)) := by
@@ -333,8 +334,19 @@ theorem extractMinEmitted_spec {phys : Multigraph} (D : StateGraph phys)
         have := wtMinComp_cost_le (arr (D.proj hd)) (emitted hd)
         omega
       have hrec := ih (step arr hd).val
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.length_cons]
-      refine ⟨?_, ?_, ?_, by omega⟩
+      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.bindProduced_cost,Comp.bindProduced_val,Comp.emit_bindProduced_cost,
+        Comp.emit_bindProduced_val,Comp.emit_cost,Comp.emit_val,List.length_cons]
+      refine ⟨?_, ?_, ?_, ?_⟩
+      rotate_left 3
+      · have uniform : ∀acc x,(step acc x).cost≤5 :=by
+          intro acc x
+          simp only [step,Comp.bind_cost',Comp.emit_val,Comp.emit_cost]
+          have bound:=wtMinComp_cost_le (acc (D.proj x)) (emitted x)
+          omega
+        have bound:=Comp.foldlM_cost_le step 5 uniform arr (hd::tl)
+        simpa only [Comp.foldlM,Comp.bind_val',Comp.bind_cost',Comp.bindProduced_cost,
+          Comp.bindProduced_val,Comp.emit_bindProduced_cost,Comp.emit_bindProduced_val,
+          Comp.emit_cost,Comp.emit_val,List.length_cons] using bound
       · intro v
         refine (hrec.1 v).trans ?_
         rw [hsv]
@@ -361,9 +373,9 @@ theorem extractMinEmitted_spec {phys : Multigraph} (D : StateGraph phys)
   refine ⟨fun x => hfin.2.1 x (List.mem_finRange x),
     fun v c hc => hfin.2.2.1 v c le_top (fun x _ hpx => hc x hpx), ?_⟩
   have hlen : (List.finRange D.N).length = D.N := List.length_finRange
-  have hcost : (Comp.foldlM step (fun _ => ⊤) (List.finRange D.N)).cost ≤ 5 * D.N := by
+  have hcost : (Comp.foldlM step (fun _ => ⊤) (List.finRange D.N)).cost ≤ 10 * D.N + 1 := by
     simpa [hlen] using hfin.2.2.2
-  change phys.n + (Comp.foldlM step (fun _ => ⊤) (List.finRange D.N)).cost ≤ phys.n + 5 * D.N
+  change phys.n + (Comp.foldlM step (fun _ => ⊤) (List.finRange D.N)).cost ≤ phys.n + 10 * D.N + 1
   omega
 
 /-- Extract finite real distances from `extractMinEmitted`, paying `O(phys.n + D.N)` ops. -/
@@ -374,7 +386,7 @@ noncomputable def extractRealDist {phys : Multigraph} (D : StateGraph phys)
 
 theorem extractRealDist_cost_le {phys : Multigraph} (D : StateGraph phys)
     (emitted : Fin D.N → WithTop ℝ) :
-    (extractRealDist D emitted).cost ≤ 2 * phys.n + 5 * D.N := by
+    (extractRealDist D emitted).cost ≤ 2 * phys.n + 10 * D.N + 1 := by
   unfold extractRealDist
   simp only [Comp.bind_cost', Comp.emitN_cost]
   have := (extractMinEmitted_spec D emitted).2.2

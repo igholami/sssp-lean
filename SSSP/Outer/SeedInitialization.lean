@@ -23,4 +23,9 @@ theorem outer_reducedInit_eq {G : PosGraph} (s : Fin G.n)
     intro v hv
     exact False.elim (hx (congrArg Prod.fst (List.mem_singleton.mp hv)))
 
+theorem outer_reducedInitStored_eq {G : PosGraph} (s : Fin G.n)
+ (R : OuterHierarchyResult G) :
+ (reduceInitOffers R.D_out [(R.nativeEntry s,0)]).val=(mkOuterSeededStored s R).initOffer :=
+ outer_reducedInit_eq s R
+
 end SSSP.Outer

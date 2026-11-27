@@ -1,5 +1,6 @@
 import SSSP.Model.Asymptotics
 import SSSP.Model.CostModel
+import SSSP.Model.CountedRejection
 import SSSP.Primitives.SearchSelect
 import Mathlib.Basic.Real.Basic
 import Mathlib.Data.Nat.Log
@@ -237,18 +238,49 @@ theorem scaleNatRealAux_cost_le :
       have h1 := ih (m / 2) x
       split_ifs <;> simp <;> omega
 
+/-- Once adequate, scaling fuel affects neither the returned register nor any
+operation in the trace. -/
+theorem scaleNatRealAux_fuel_eq (f₁ f₂ m : ℕ) (x : ℝ)
+    (h₁ : m<2^f₁) (h₂ : m<2^f₂) :
+    scaleNatRealAux f₁ m x=scaleNatRealAux f₂ m x := by
+  induction f₁ generalizing f₂ m with
+  | zero=>
+    have hm : m=0 := by simpa using h₁
+    subst m
+    cases f₂ <;> simp [scaleNatRealAux]
+  | succ f₁ ih=>
+    cases f₂ with
+    | zero=>
+      have hm : m=0 := by simpa using h₂
+      subst m
+      simp [scaleNatRealAux]
+    | succ f₂=>
+      by_cases hm : m=0
+      · subst m;simp [scaleNatRealAux]
+      · have hh₁ : m/2<2^f₁ := by rw [pow_succ] at h₁;omega
+        have hh₂ : m/2<2^f₂ := by rw [pow_succ] at h₂;omega
+        have he := ih f₂ (m/2) hh₁ hh₂
+        simp only [scaleNatRealAux,hm,↓reduceIte,Comp.bind,Comp.emit]
+        rw [he]
+
 /-- Compute `m * x` in `≤ 4 * Nat.clog 2 (m + 1) + 1` real/word operations. -/
 noncomputable def scaleNatReal (m : ℕ) (x : ℝ) : Comp ℝ :=
-  scaleNatRealAux (Nat.clog 2 (m + 1)) m x
+  scaleNatRealAux m m x
+
+/-- The logarithmic recursion depth is a proof reference, never initialization. -/
+theorem scaleNatReal_eq_clog (m : ℕ) (x : ℝ) :
+    scaleNatReal m x=scaleNatRealAux (Nat.clog 2 (m+1)) m x := by
+  apply scaleNatRealAux_fuel_eq
+  · exact Nat.lt_two_pow_self
+  · have h := Nat.le_pow_clog (by norm_num : 1<2) (m+1);omega
 
 theorem scaleNatReal_val (m : ℕ) (x : ℝ) : (scaleNatReal m x).val = (m : ℝ) * x := by
-  apply scaleNatRealAux_val
-  have h := Nat.le_pow_clog (by norm_num : 1 < 2) (m + 1)
-  omega
+  exact scaleNatRealAux_val m m x Nat.lt_two_pow_self
 
 theorem scaleNatReal_cost_le (m : ℕ) (x : ℝ) :
-    (scaleNatReal m x).cost ≤ 4 * Nat.clog 2 (m + 1) + 1 :=
-  scaleNatRealAux_cost_le _ m x
+    (scaleNatReal m x).cost ≤ 4 * Nat.clog 2 (m + 1) + 1 := by
+  rw [scaleNatReal_eq_clog]
+  exact scaleNatRealAux_cost_le _ m x
 
 /-- Merge two lists sorted by `key : α → ℝ` in linear time. -/
 noncomputable def mergeComp {α : Type} (key : α → ℝ) : List α → List α → Comp (List α)
@@ -395,21 +427,65 @@ theorem mergeSortAux_spec {α : Type} (key : α → ℝ) :
       have hmul2 : 3 * (fuel + 1) * xs.length = 3 * fuel * xs.length + 3 * xs.length := by ring
       omega
 
+/-- Adequate merge-sort fuels produce exactly the same computation, including
+split reads, recursive traces, and all comparison decisions. -/
+theorem mergeSortAux_fuel_eq {α : Type} (key : α→ℝ) (f₁ f₂ : ℕ) (xs : List α)
+    (h₁ : xs.length≤2^f₁) (h₂ : xs.length≤2^f₂) :
+    mergeSortAux key f₁ xs=mergeSortAux key f₂ xs := by
+  induction f₁ generalizing f₂ xs with
+  | zero=>
+    have hs : xs.length≤1 := by simpa using h₁
+    cases f₂ <;> simp [mergeSortAux,hs]
+  | succ f₁ ih=>
+    cases f₂ with
+    | zero=>
+      have hs : xs.length≤1 := by simpa using h₂
+      simp [mergeSortAux,hs]
+    | succ f₂=>
+      by_cases hs : xs.length≤1
+      · simp [mergeSortAux,hs]
+      · have hl₁ : (xs.take (xs.length/2)).length≤2^f₁ := by
+          rw [List.length_take];rw [pow_succ] at h₁;omega
+        have hl₂ : (xs.take (xs.length/2)).length≤2^f₂ := by
+          rw [List.length_take];rw [pow_succ] at h₂;omega
+        have hr₁ : (xs.drop (xs.length/2)).length≤2^f₁ := by
+          rw [List.length_drop];rw [pow_succ] at h₁;omega
+        have hr₂ : (xs.drop (xs.length/2)).length≤2^f₂ := by
+          rw [List.length_drop];rw [pow_succ] at h₂;omega
+        have hl := ih f₂ (xs.take (xs.length/2)) hl₁ hl₂
+        have hr := ih f₂ (xs.drop (xs.length/2)) hr₁ hr₂
+        simp only [mergeSortAux,hs,↓reduceIte,Comp.bind,Comp.emitN]
+        rw [hl,hr]
+
 /-- Comparison merge sort in `Comp`: returns a sorted permutation in `≤ 3 * n * ⌈log₂(n + 2)⌉` ops. -/
 noncomputable def mergeSortComp {α : Type} (key : α → ℝ) (xs : List α) : Comp (List α) :=
-  mergeSortAux key (Nat.clog 2 (xs.length + 2)) xs
+  mergeSortAux key (xs.length+2) xs
+
+/-- Full computation equality with the logarithmic-depth proof reference. -/
+theorem mergeSortComp_eq_clog {α : Type} (key : α→ℝ) (xs : List α) :
+    mergeSortComp key xs=mergeSortAux key (Nat.clog 2 (xs.length+2)) xs := by
+  apply mergeSortAux_fuel_eq
+  · have h : xs.length+2<2^(xs.length+2) := Nat.lt_two_pow_self
+    omega
+  · have h := Nat.le_pow_clog (by norm_num : 1<2) (xs.length+2);omega
 
 theorem mergeSortComp_perm {α : Type} (key : α → ℝ) (xs : List α) :
-    (mergeSortComp key xs).val.Perm xs :=
-  (mergeSortAux_spec key _ xs (by have := Nat.le_pow_clog (by norm_num : 1 < 2) (xs.length + 2); omega)).1
+    (mergeSortComp key xs).val.Perm xs := by
+  rw [mergeSortComp_eq_clog]
+  exact (mergeSortAux_spec key _ xs
+    (by have := Nat.le_pow_clog (by norm_num : 1<2) (xs.length+2);omega)).1
 
 theorem mergeSortComp_sorted {α : Type} (key : α → ℝ) (xs : List α) :
-    (mergeSortComp key xs).val.Pairwise (fun a b => key a ≤ key b) :=
-  (mergeSortAux_spec key _ xs (by have := Nat.le_pow_clog (by norm_num : 1 < 2) (xs.length + 2); omega)).2.1
+    (mergeSortComp key xs).val.Pairwise (fun a b => key a ≤ key b) := by
+  rw [mergeSortComp_eq_clog]
+  exact (mergeSortAux_spec key _ xs
+    (by have := Nat.le_pow_clog (by norm_num : 1<2) (xs.length+2);omega)).2.1
 
 theorem mergeSortComp_cost_le {α : Type} (key : α → ℝ) (xs : List α) :
-    (mergeSortComp key xs).cost ≤ 3 * Nat.clog 2 (xs.length + 2) * xs.length :=
-  (mergeSortAux_spec key _ xs (by have := Nat.le_pow_clog (by norm_num : 1 < 2) (xs.length + 2); omega)).2.2
+    (mergeSortComp key xs).cost ≤ 3 * Nat.clog 2 (xs.length + 2) * xs.length := by
+  rw [mergeSortComp_eq_clog]
+  exact (mergeSortAux_spec key _ xs
+    (by have := Nat.le_pow_clog (by norm_num : 1<2) (xs.length+2);omega)).2.2
 
 /-! ## Section 3: `LVComp` Value-Distribution Helpers and Uniform Permutations -/
 
@@ -564,13 +640,76 @@ theorem seq_expectedCost_exact {α β : Type} (p : LVComp α) (f : α → LVComp
         (∑' ca : Comp α, p ca * ∑' cb : Comp β, (f ca.val) cb * (cb.cost : ENNReal)) :=
       ENNReal.tsum_add
 
+private theorem routing_tsum_reindex {ι κ : Type} (f : ι→κ) (hf : Function.Injective f)
+    (g : κ→ENNReal) (zero : ∀k,k∉Set.range f→g k=0) :
+    (∑'i,g (f i))=∑'k,g k :=by
+  symm
+  refine tsum_eq_tsum_of_ne_zero_bij (fun i=>f i.1) ?_ ?_ ?_
+  · intro i j h;ext;exact hf h
+  · intro k hk
+    by_contra missing
+    have outside : k∉Set.range f :=by
+      rintro ⟨i,rfl⟩
+      exact missing ⟨⟨i,hk⟩,rfl⟩
+    exact hk (zero k outside)
+  · intro i;rfl
+
+theorem valPMF_condSuccess_apply {α : Type} (trial : LVComp (Option α))
+    (positive : 0<LVComp.successProb trial) (a : α) :
+    valPMF (LVComp.condSuccess trial positive) a=
+      valPMF trial (some a)/LVComp.successProb trial :=by
+  let lift : Comp α→Comp (Option α):=fun c=>⟨some c.val,c.trace⟩
+  have injective : Function.Injective lift :=by
+    intro x y h
+    cases x;cases y
+    simp only [lift,Comp.mk.injEq,Option.some.injEq] at h
+    rcases h with ⟨rfl,rfl⟩
+    rfl
+  have sumEq:=routing_tsum_reindex lift injective
+    (fun c : Comp (Option α)=>trial c*PMF.pure c.val (some a)) (by
+      intro c outside
+      cases c with | mk value trace =>
+      cases value with
+      | none=>simp
+      | some b=>exact False.elim (outside ⟨⟨b,trace⟩,rfl⟩))
+  have keys : ∀c : Comp α,PMF.pure (lift c).val (some a)=PMF.pure c.val a :=by
+    intro c
+    simp only [lift,PMF.pure_apply,Option.some.injEq]
+  simp_rw [keys] at sumEq
+  simp only [valPMF,LVComp.pmfMap,PMF.bind_apply]
+  change (∑'c : Comp α,(trial (lift c)/LVComp.successProb trial)*PMF.pure c.val a)=_
+  calc _=(∑'c : Comp α,trial (lift c)*PMF.pure c.val a)*(LVComp.successProb trial)⁻¹ :=by
+          rw [←ENNReal.tsum_mul_right]
+          congr 1
+          funext c
+          rw [div_eq_mul_inv]
+          ac_rfl
+       _=(∑'c : Comp (Option α),trial c*PMF.pure c.val (some a))*(LVComp.successProb trial)⁻¹ :=by rw [sumEq]
+       _=_:=by rw [div_eq_mul_inv]
+
+theorem valPMF_countedTrial {α : Type} (trial : LVComp (Option α)) :
+    valPMF (LVComp.countedTrial trial)=valPMF trial :=by
+  ext a
+  simp only [valPMF,LVComp.pmfMap,PMF.bind_apply]
+  change (∑'c,LVComp.pmfMap Comp.rejectionAttempt trial c*PMF.pure c.val a)=_
+  rw [LVComp.tsum_pmfMap_mul]
+  simp only [Comp.rejectionAttempt_val]
+
+theorem valPMF_countedRepeatUntil_eq_repeatUntil {α : Type} (trial : LVComp (Option α))
+    (positive : 0<LVComp.successProb trial) :
+    valPMF (LVComp.countedRepeatUntil trial positive)=valPMF (LVComp.repeatUntil trial positive) :=by
+  unfold LVComp.countedRepeatUntil
+  rw [valPMF_repeatUntil,valPMF_repeatUntil]
+  ext a
+  rw [valPMF_condSuccess_apply,valPMF_condSuccess_apply,LVComp.countedTrial_successProb,valPMF_countedTrial]
+
 /-- Rejection-sampling trial for `uniformFinLV` (same model as `LVComp.uniformFin`, with
 explicit exact `valPMF` characterization). -/
 noncomputable def uniformTrialLV (h : ℕ) (hh : 0 < h) : LVComp (Option (Fin h)) :=
   let B := 2 ^ Nat.clog 2 h
   LVComp.pmfMap (fun r : Fin B =>
-    if hr : r.val < h then (⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp]⟩ : Comp (Option (Fin h)))
-    else ⟨none, [.randWord, .wordCmp]⟩)
+    if hr : r.val < h then (⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp, .branch]⟩ : Comp (Option (Fin h)))
+    else ⟨none, [.randWord, .wordCmp, .branch]⟩)
     (LVComp.uniformFinPMF B (pow_pos (by norm_num) _))
 
 private theorem uniformTrialLV_successProb_eq (h : ℕ) (hh : 0 < h) :
@@ -582,10 +721,10 @@ private theorem uniformTrialLV_successProb_eq (h : ℕ) (hh : 0 < h) :
   have hmap : ∀ c : Comp (Option (Fin h)),
       (if c.val.isSome then
         LVComp.pmfMap (fun r : Fin B =>
-          if hr : r.val < h then (⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp]⟩ : Comp (Option (Fin h)))
-          else ⟨none, [.randWord, .wordCmp]⟩) (LVComp.uniformFinPMF B hB_pos) c else 0)
+          if hr : r.val < h then (⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp, .branch]⟩ : Comp (Option (Fin h)))
+          else ⟨none, [.randWord, .wordCmp, .branch]⟩) (LVComp.uniformFinPMF B hB_pos) c else 0)
       = ∑' r : Fin B, if hr : r.val < h then
-          if c = ⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp]⟩ then (B : ENNReal)⁻¹ else 0
+          if c = ⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp, .branch]⟩ then (B : ENNReal)⁻¹ else 0
         else 0 := by
     intro c; rw [LVComp.pmfMap_apply]
     by_cases hs : c.val.isSome
@@ -608,10 +747,10 @@ private theorem uniformTrialLV_successProb_eq (h : ℕ) (hh : 0 < h) :
   have hinner : ∀ r : Fin B,
       (∑' c : Comp (Option (Fin h)),
         if hr : r.val < h then
-          if c = ⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp]⟩ then (B : ENNReal)⁻¹ else 0
+          if c = ⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp, .branch]⟩ then (B : ENNReal)⁻¹ else 0
         else 0) = if r.val < h then (B : ENNReal)⁻¹ else 0 := by
     intro r; split_ifs with hr
-    · rw [tsum_eq_single (⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp]⟩ : Comp (Option (Fin h)))]
+    · rw [tsum_eq_single (⟨some ⟨r.val, hr⟩, [.randWord, .wordCmp, .branch]⟩ : Comp (Option (Fin h)))]
       · simp
       · intro c hc; simp [hc]
     · simp
@@ -654,17 +793,17 @@ private theorem uniformTrialLV_successProb_ge_half (h : ℕ) (hh : 0 < h) :
 
 /-- Exact uniform draw from `Fin h` (`h > 0`) in `LVComp` with expected cost `≤ 4` and
 exact value distribution `uniformFinPMF h hh`. -/
-noncomputable def uniformFinLV (h : ℕ) (hh : 0 < h) : LVComp (Fin h) :=
+noncomputable def uniformFinReferenceLV (h : ℕ) (hh : 0 < h) : LVComp (Fin h) :=
   LVComp.repeatUntil (uniformTrialLV h hh)
     (lt_of_lt_of_le (by norm_num) (uniformTrialLV_successProb_ge_half h hh))
 
-theorem uniformFinLV_expectedCost_le (h : ℕ) (hh : 0 < h) :
-    LVComp.expectedCost (uniformFinLV h hh) ≤ 4 := by
-  unfold uniformFinLV
-  have htrial_cost : LVComp.expectedCost (uniformTrialLV h hh) ≤ 2 := by
+theorem uniformFinReferenceLV_expectedCost_le (h : ℕ) (hh : 0 < h) :
+    LVComp.expectedCost (uniformFinReferenceLV h hh) ≤ 6 := by
+  unfold uniformFinReferenceLV
+  have htrial_cost : LVComp.expectedCost (uniformTrialLV h hh) ≤ 3 := by
     unfold LVComp.expectedCost
     have h2 : ∀ c : Comp (Option (Fin h)),
-        (uniformTrialLV h hh) c * (c.cost : ENNReal) ≤ (uniformTrialLV h hh) c * 2 := by
+        (uniformTrialLV h hh) c * (c.cost : ENNReal) ≤ (uniformTrialLV h hh) c * 3 := by
       intro c
       by_cases hc : c ∈ (uniformTrialLV h hh).support
       · unfold uniformTrialLV at hc
@@ -673,19 +812,19 @@ theorem uniformFinLV_expectedCost_le (h : ℕ) (hh : 0 < h) :
         split_ifs <;> simp [Comp.cost]
       · rw [PMF.mem_support_iff, not_not] at hc; simp [hc]
     calc ∑' c, (uniformTrialLV h hh) c * (c.cost : ENNReal)
-        ≤ ∑' c, (uniformTrialLV h hh) c * 2 := ENNReal.tsum_le_tsum h2
-      _ = (∑' c, (uniformTrialLV h hh) c) * 2 := ENNReal.tsum_mul_right
-      _ = 2 := by rw [PMF.tsum_coe, one_mul]
+        ≤ ∑' c, (uniformTrialLV h hh) c * 3 := ENNReal.tsum_le_tsum h2
+      _ = (∑' c, (uniformTrialLV h hh) c) * 3 := ENNReal.tsum_mul_right
+      _ = 3 := by rw [PMF.tsum_coe, one_mul]
   calc LVComp.expectedCost (LVComp.repeatUntil (uniformTrialLV h hh) _)
       ≤ LVComp.expectedCost (uniformTrialLV h hh) / LVComp.successProb (uniformTrialLV h hh) :=
         LVComp.repeatUntil_expectedCost_le (uniformTrialLV h hh) _
-    _ ≤ 2 / ((1 : ENNReal) / 2) :=
+    _ ≤ 3 / ((1 : ENNReal) / 2) :=
         ENNReal.div_le_div htrial_cost (uniformTrialLV_successProb_ge_half h hh)
-    _ = 4 := by rw [div_eq_mul_inv, one_div, inv_inv]; norm_num
+    _ = 6 := by rw [div_eq_mul_inv, one_div, inv_inv]; norm_num
 
-theorem valPMF_uniformFinLV (h : ℕ) (hh : 0 < h) :
-    valPMF (uniformFinLV h hh) = LVComp.uniformFinPMF h hh := by
-  unfold uniformFinLV
+theorem valPMF_uniformFinReferenceLV (h : ℕ) (hh : 0 < h) :
+    valPMF (uniformFinReferenceLV h hh) = LVComp.uniformFinPMF h hh := by
+  unfold uniformFinReferenceLV
   rw [valPMF_repeatUntil]
   set B := 2 ^ Nat.clog 2 h
   have hB_pos : 0 < B := pow_pos (by norm_num) _
@@ -698,15 +837,15 @@ theorem valPMF_uniformFinLV (h : ℕ) (hh : 0 < h) :
     lt_of_lt_of_le (by norm_num) (uniformTrialLV_successProb_ge_half h hh)
   have hsingle : ∀ c : Comp (Fin h),
       (LVComp.condSuccess (uniformTrialLV h hh) hpos) c * PMF.pure c.val a =
-        if c = ⟨a, [.randWord, .wordCmp]⟩ then (h : ENNReal)⁻¹ else 0 := by
+        if c = ⟨a, [.randWord, .wordCmp, .branch]⟩ then (h : ENNReal)⁻¹ else 0 := by
     intro c
-    by_cases hca : c = ⟨a, [.randWord, .wordCmp]⟩
+    by_cases hca : c = ⟨a, [.randWord, .wordCmp, .branch]⟩
     · subst hca
       simp only [↓reduceIte, PMF.pure_apply_self, mul_one]
-      change (uniformTrialLV h hh) ⟨some a, [.randWord, .wordCmp]⟩ /
+      change (uniformTrialLV h hh) ⟨some a, [.randWord, .wordCmp, .branch]⟩ /
         LVComp.successProb (uniformTrialLV h hh) = (h : ENNReal)⁻¹
       rw [uniformTrialLV_successProb_eq]
-      have hnum : (uniformTrialLV h hh) ⟨some a, [.randWord, .wordCmp]⟩ = (B : ENNReal)⁻¹ := by
+      have hnum : (uniformTrialLV h hh) ⟨some a, [.randWord, .wordCmp, .branch]⟩ = (B : ENNReal)⁻¹ := by
         unfold uniformTrialLV
         rw [LVComp.pmfMap_apply]
         have haB : a.val < B := lt_of_lt_of_le a.isLt hh_le_B
@@ -734,7 +873,7 @@ theorem valPMF_uniformFinLV (h : ℕ) (hh : 0 < h) :
           div_eq_mul_inv, ← mul_assoc, ENNReal.inv_mul_cancel hBne0 hBnetop, one_mul]
     · simp only [hca, ↓reduceIte]
       by_cases hval : c.val = a
-      · have htr : c.trace ≠ [.randWord, .wordCmp] := by
+      · have htr : c.trace ≠ [.randWord, .wordCmp, .branch] := by
           intro ht; apply hca; cases c; simp_all
         have hzero : (uniformTrialLV h hh) ⟨some c.val, c.trace⟩ = 0 := by
           unfold uniformTrialLV
@@ -754,9 +893,48 @@ theorem valPMF_uniformFinLV (h : ℕ) (hh : 0 < h) :
         rw [hzero, ENNReal.zero_div, zero_mul]
       · simp [PMF.pure_apply, Ne.symm hval]
   simp_rw [hsingle]
-  rw [tsum_eq_single (⟨a, [.randWord, .wordCmp]⟩ : Comp (Fin h))]
+  rw [tsum_eq_single (⟨a, [.randWord, .wordCmp, .branch]⟩ : Comp (Fin h))]
   · simp
   · intro c hc; simp [hc]
+
+/-- Mathematical range preparation is reference-only. The active sampler
+receives its two already computed registers through PreparedUniformRange. -/
+noncomputable def uniformFinLV (h : ℕ) (hh : 0<h) : LVComp (Fin h) :=
+  LVComp.countedRepeatUntil (uniformTrialLV h hh)
+    (lt_of_lt_of_le (by norm_num) (uniformTrialLV_successProb_ge_half h hh))
+
+private theorem uniformTrialLV_expectedCost_le (h : ℕ) (hh : 0<h) :
+    LVComp.expectedCost (uniformTrialLV h hh)≤3 :=by
+  unfold LVComp.expectedCost
+  have bound : ∀c : Comp (Option (Fin h)),
+      (uniformTrialLV h hh) c*(c.cost:ENNReal)≤(uniformTrialLV h hh) c*3 :=by
+    intro c
+    by_cases member : c∈(uniformTrialLV h hh).support
+    · obtain ⟨r,_,rfl⟩:= (LVComp.mem_support_pmfMap_iff _ _ _).mp member
+      split_ifs <;>simp [Comp.cost]
+    · rw [PMF.mem_support_iff,not_not] at member
+      simp [member]
+  calc _≤∑' c,(uniformTrialLV h hh) c*3:=ENNReal.tsum_le_tsum bound
+       _=3:=by rw [ENNReal.tsum_mul_right,PMF.tsum_coe,one_mul]
+
+theorem uniformFinLV_expectedCost_le (h : ℕ) (hh : 0<h) :
+    LVComp.expectedCost (uniformFinLV h hh)≤14 :=by
+  have trialCost:=uniformTrialLV_expectedCost_le h hh
+  have run:=LVComp.countedRepeatUntil_expectedCost_le (uniformTrialLV h hh)
+    (lt_of_lt_of_le (by norm_num) (uniformTrialLV_successProb_ge_half h hh))
+  have division : (LVComp.expectedCost (uniformTrialLV h hh)+3)/
+      LVComp.successProb (uniformTrialLV h hh)≤12 :=by
+    calc _≤(3+3)/((1:ENNReal)/2):=ENNReal.div_le_div (by gcongr) (uniformTrialLV_successProb_ge_half h hh)
+         _=12:=by rw [div_eq_mul_inv,one_div,inv_inv];norm_num
+  unfold uniformFinLV
+  exact (run.trans division).trans (by norm_num)
+
+set_option backward.isDefEq.respectTransparency true in
+theorem valPMF_uniformFinLV (h : ℕ) (hh : 0<h) :
+    valPMF (uniformFinLV h hh)=LVComp.uniformFinPMF h hh :=by
+  unfold uniformFinLV
+  rw [valPMF_countedRepeatUntil_eq_repeatUntil]
+  exact valPMF_uniformFinReferenceLV h hh
 
 /-- Uniform probability mass function on `Equiv.Perm (Fin v)`. -/
 noncomputable def uniformPermPMF (v : ℕ) : PMF (Equiv.Perm (Fin v)) :=
@@ -778,7 +956,7 @@ noncomputable def fisherYatesDown (v : ℕ) : (k : ℕ) → k ≤ v → LVComp (
           (Equiv.swap (⟨k, hk⟩ : Fin v) ⟨r.val, by omega⟩ * σ))
 
 theorem fisherYatesDown_expectedCost_le (v : ℕ) :
-    ∀ k (hk : k ≤ v), LVComp.expectedCost (fisherYatesDown v k hk) ≤ 8 * (k : ENNReal) := by
+    ∀ k (hk : k ≤ v), LVComp.expectedCost (fisherYatesDown v k hk) ≤ 18 * (k : ENNReal) := by
   intro k
   induction k with
   | zero =>
@@ -787,10 +965,10 @@ theorem fisherYatesDown_expectedCost_le (v : ℕ) :
   | succ k ih =>
     intro hk
     unfold fisherYatesDown
-    refine (LVComp.seq_expectedCost_le _ _ (fun _ => True) 4 (8 * (k : ENNReal) + 4)
+    refine (LVComp.seq_expectedCost_le _ _ (fun _ => True) 14 (18 * (k : ENNReal) + 4)
       (fun _ _ => trivial) (uniformFinLV_expectedCost_le (k + 1) (Nat.succ_pos k)) ?_).trans ?_
     · intro r _
-      exact LVComp.seq_expectedCost_le _ _ (fun _ => True) (8 * (k : ENNReal)) 4
+      exact LVComp.seq_expectedCost_le _ _ (fun _ => True) (18 * (k : ENNReal)) 4
         (fun _ _ => trivial) (ih (by omega)) (fun σ _ => by simp [LVComp.ofComp_expectedCost])
     · push_cast; ring_nf; exact le_refl _
 
@@ -898,7 +1076,7 @@ noncomputable def uniformPerm (v : ℕ) : LVComp (Equiv.Perm (Fin v)) :=
   fisherYatesDown v v (le_refl v)
 
 theorem uniformPerm_expectedCost_le (v : ℕ) :
-    LVComp.expectedCost (uniformPerm v) ≤ 8 * (v : ENNReal) :=
+    LVComp.expectedCost (uniformPerm v) ≤ 18 * (v : ENNReal) :=
   fisherYatesDown_expectedCost_le v v (le_refl v)
 
 theorem valPMF_uniformPerm (v : ℕ) : valPMF (uniformPerm v) = uniformPermPMF v := by
@@ -906,5 +1084,10 @@ theorem valPMF_uniformPerm (v : ℕ) : valPMF (uniformPerm v) = uniformPermPMF v
   rw [uniformPerm, valPMF_fisherYatesDown, uniformPermPMF_apply]
   have hvac : ∀ i : Fin v, v ≤ i.val → π i = i := fun i hi => absurd hi (not_le_of_gt i.isLt)
   simp [hvac, Fintype.card_perm]
+
+/-- Public rejection-trial bound for samplers with retained range parameters. -/
+theorem uniformTrialLV_successProb_bound (h : ℕ) (hh : 0<h) :
+    (1 : ENNReal)/2≤LVComp.successProb (uniformTrialLV h hh) :=
+  uniformTrialLV_successProb_ge_half h hh
 
 end SSSP.Routing

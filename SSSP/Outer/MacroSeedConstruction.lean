@@ -95,7 +95,7 @@ noncomputable def buildMacroSeeds {m n k : ℕ} (isMacroFn : Fin m → Bool)
 
 theorem buildMacroSeeds_cost {m n k : ℕ} (isMacroFn : Fin m → Bool)
     (u v : Fin m → Fin n) (block : Fin n → Fin k) (w : Fin m → ℝ) :
-    (buildMacroSeeds isMacroFn u v block w).cost ≤ k + 18 * m := by
+    (buildMacroSeeds isMacroFn u v block w).cost ≤ k + 28 * m+1 := by
   unfold buildMacroSeeds
   simp only [Comp.bind_cost']
   rw [buildMacroEndpointOffers_val]
@@ -124,5 +124,16 @@ theorem buildMacroSeeds_correct {m n k : ℕ} (isMacroFn : Fin m → Bool)
     obtain ⟨e, _, he, hwd, hb⟩ := (mem_macroEndpointOffers _ _ _ _ _ _ _ _).mp hd
     rw [← hwd]
     exact h e he hb
+
+theorem buildMacroSeeds_attained {m n k : ℕ} (isMacroFn : Fin m → Bool)
+    (u v : Fin m → Fin n) (block : Fin n → Fin k) (w : Fin m → ℝ)
+    (B : Fin k) (d : ℝ) (hd : (buildMacroSeeds isMacroFn u v block w).val B = (d : WithTop ℝ)) :
+    ∃ e, isMacroFn e = true ∧ w e = d ∧ (block (u e) = B ∨ block (v e) = B) := by
+  unfold buildMacroSeeds at hd
+  simp only [Comp.bind_val', buildMacroEndpointOffers_val] at hd
+  have hm := reduceSeedOffers_attained (macroEndpointOffers isMacroFn u v block w (List.finRange m)) B d hd
+  obtain ⟨e,_,he,hw,hB⟩ := (mem_macroEndpointOffers isMacroFn u v block w _ B d).mp hm
+  exact ⟨e,he,hw,hB⟩
+
 
 end SSSP.Outer

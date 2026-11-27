@@ -11,7 +11,14 @@ namespace SSSP.Evaluation
 open SSSP.Model SSSP.Primitives
 
 /-- Per-event amortized charging constant (`≥ 15110` for `splitRunAt` + `queryRunMin` + `checkDue`). -/
-noncomputable def evalC0 : ℝ := 20000
+noncomputable def evalC0 : ℝ := 20000 * (treeQueryOverhead : ℝ)
+
+theorem evalC0_ge : (20000 : ℝ) ≤ evalC0 := by
+  have hk : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
+  unfold evalC0
+  linarith
+
+theorem evalC0_pos : (0 : ℝ) < evalC0 := by linarith [evalC0_ge]
 
 /-- Number of nominal slots of width `nu` from `lo` needed to cover `hi`. -/
 noncomputable def slotsLeft (lo hi nu : ℝ) : ℕ :=
@@ -237,7 +244,7 @@ theorem regBudget_nonneg {phys : Multigraph} {D : StateGraph phys}
       split_ifs
       · exact div_nonneg (ONH.gap_nonneg P _) hnuP
       · exact div_nonneg (le_refl 0) hnuP
-    unfold evalC0; linarith
+    exact mul_nonneg evalC0_pos.le (by linarith)
 
 theorem openBudget_nonneg {phys : Multigraph} {D : StateGraph phys}
     (ONH : OrderedNormalizedHierarchy D) (u : Fin ONH.K) : 0 ≤ openBudget ONH u := by
@@ -245,7 +252,7 @@ theorem openBudget_nonneg {phys : Multigraph} {D : StateGraph phys}
   split_ifs with hI
   · have hnu := le_of_lt (ONH.nu_pos u hI)
     have h1 : 0 ≤ ONH.S u / ONH.nu u := div_nonneg (ONH.S_nonneg u) hnu
-    unfold evalC0; linarith
+    exact mul_nonneg evalC0_pos.le (by linarith)
   · exact le_refl 0
 
 /-- Potential of a piece `p` in `X`'s list BEFORE visiting `p` in the current slot `[slotLo, slotLo + nu X)`. -/
@@ -279,7 +286,7 @@ theorem piecePotBefore_nonneg {phys : Multigraph} {D : StateGraph phys}
     (st : EvalState ONH hN) (ghost : GhostState ONH)
     {X : Fin ONH.K} (hXI : ONH.isInternal X = true) (slotLo : ℝ) (cl : Bool) (p : EvalPiece ONH.K) :
     0 ≤ piecePotBefore ONH st ghost X slotLo cl p := by
-  have hC0 : (0 : ℝ) ≤ evalC0 := by unfold evalC0; norm_num
+  have hC0 : (0 : ℝ) ≤ evalC0 := by have := evalC0_ge; linarith
   cases p with
   | reg c =>
     unfold piecePotBefore
@@ -299,7 +306,7 @@ theorem piecePotAfter_nonneg {phys : Multigraph} {D : StateGraph phys}
     (st : EvalState ONH hN) (ghost : GhostState ONH)
     (X : Fin ONH.K) (slotLo : ℝ) (cl : Bool) (p : EvalPiece ONH.K) :
     0 ≤ piecePotAfter ONH st ghost X slotLo cl p := by
-  have hC0 : (0 : ℝ) ≤ evalC0 := by unfold evalC0; norm_num
+  have hC0 : (0 : ℝ) ≤ evalC0 := by have := evalC0_ge; linarith
   cases p with
   | reg c =>
     unfold piecePotAfter
@@ -334,7 +341,7 @@ theorem liveNodePot_nonneg {phys : Multigraph} {D : StateGraph phys}
   | live sl ex ps =>
     have hXI := (hinv.live_valid X sl ex ps hnot hs).1
     have h1 : 0 ≤ evalC0 * (remVisits sl ex (ONH.nu X) (ghost.clipPt X).isSome : ℝ) :=
-      mul_nonneg (by unfold evalC0; norm_num) (Nat.cast_nonneg _)
+      mul_nonneg (by have := evalC0_ge; linarith) (Nat.cast_nonneg _)
     have h2 : 0 ≤ (ps.map (piecePotBefore ONH st ghost X sl (ghost.clipPt X).isSome)).sum :=
       List.sum_nonneg (fun r hr => by
         obtain ⟨p, _, rfl⟩ := List.mem_map.mp hr
@@ -358,7 +365,7 @@ theorem evalPot_nonneg {phys : Multigraph} {D : StateGraph phys}
     [DecidablePred onStack] (hinv : StructInv ONH cuts st onStack) :
     0 ≤ evalPot ONH st ghost onStack := by
   unfold evalPot
-  have hC0 : (0 : ℝ) ≤ evalC0 := by unfold evalC0; norm_num
+  have hC0 : (0 : ℝ) ≤ evalC0 := by have := evalC0_ge; linarith
   have h1 : (0 : ℝ) ≤ (splitFindminSFM.remCost st.sfm : ℝ) := Nat.cast_nonneg _
   have h2 : 0 ≤ ∑ x : Fin D.N, (if st.emitted x = ⊤ then evalC0 * (1 + ((D.outAdj x).length : ℝ)) else 0) :=
     Finset.sum_nonneg fun x _ => by
@@ -427,7 +434,7 @@ theorem initPot_le {phys : Multigraph} {D : StateGraph phys}
   have hc0 : 1 ≤ ONH.c0 := ONH.c0_ge_one
   have hK : (ONH.K : ℝ) ≤ 2 * (D.N : ℝ) := by exact_mod_cast ONH.K_le
   have hN_nn : (0 : ℝ) ≤ (D.N : ℝ) := Nat.cast_nonneg D.N
-  have hC0_pos : (0 : ℝ) < evalC0 := by unfold evalC0; norm_num
+  have hC0_pos : (0 : ℝ) < evalC0 := by have := evalC0_ge; linarith
   -- 1. Emission term: `∑ x, evalC0 * (1 + outAdj.length) = evalC0 * (N + M)`!
   have hterm_emit :
       ∑ x : Fin D.N, (if st0.emitted x = ⊤ then evalC0 * (1 + ((D.outAdj x).length : ℝ)) else 0) ≤
@@ -625,7 +632,7 @@ theorem initPot_le {phys : Multigraph} {D : StateGraph phys}
                 (gL + gR) / ONH.nu P)) := by
         intro u; unfold regBudget
         cases ONH.forest.parent u with
-        | none => unfold evalC0; norm_num
+        | none => have := evalC0_pos; simp only [mul_zero,add_zero]; linarith
         | some P => dsimp only; ring_nf; exact le_refl _
       have h1 := Finset.sum_le_sum fun u (_ : u ∈ Finset.univ) => hpt u
       rw [← Finset.mul_sum, Finset.sum_add_distrib, Finset.sum_add_distrib,

@@ -8,61 +8,6 @@ namespace SSSP.Outer
 open SSSP.Model SSSP.Primitives SSSP.Local SSSP.Routing SSSP.Auxiliary RadialParams
 open scoped Classical
 
-theorem reduceSeedOffers_attained {n : ℕ} (offers : List (Fin n × ℝ)) (x : Fin n) (d : ℝ)
-    (hd : (reduceSeedOffers n offers).val x = (d : WithTop ℝ)) : (x,d) ∈ offers := by
-  classical
-  let S := offers.toFinset.filter fun p => p.1 = x
-  have hs : S.Nonempty := by
-    by_contra hn
-    have hempty : S = ∅ := Finset.not_nonempty_iff_eq_empty.mp hn
-    have ht := (reduceSeedOffers_spec n offers).2.1 x (⊤ : WithTop ℝ) (by
-      intro value hv
-      have hm : (x,value) ∈ S := Finset.mem_filter.mpr ⟨List.mem_toFinset.mpr hv,rfl⟩
-      rw [hempty] at hm
-      cases hm)
-    rw [hd] at ht
-    simpa using ht
-  let values := S.image Prod.snd
-  have hv : values.Nonempty := hs.image _
-  let m := values.min' hv
-  have hmm : m ∈ values := Finset.min'_mem values hv
-  obtain ⟨p,hp,hpm⟩ := Finset.mem_image.mp hmm
-  have hpx := (Finset.mem_filter.mp hp).2
-  have hpl := List.mem_toFinset.mp (Finset.mem_filter.mp hp).1
-  have hmOffer : (x,m) ∈ offers := by
-    rcases p with ⟨px,pv⟩
-    dsimp only at hpx hpm
-    simpa only [hpx,hpm] using hpl
-  have hupper := (reduceSeedOffers_spec n offers).1 x m hmOffer
-  have hlower : (m : WithTop ℝ) ≤ (reduceSeedOffers n offers).val x := by
-    apply (reduceSeedOffers_spec n offers).2.1 x (m : WithTop ℝ)
-    intro value hvalue
-    have hmem : (x,value) ∈ S := Finset.mem_filter.mpr ⟨List.mem_toFinset.mpr hvalue,rfl⟩
-    have himage : value ∈ values := Finset.mem_image_of_mem Prod.snd hmem
-    exact WithTop.coe_le_coe.mpr (Finset.min'_le values value himage)
-  have heq := (le_antisymm hlower hupper).trans hd
-  have hmd : m = d := WithTop.coe_inj.mp heq
-  simpa only [hmd] using hmOffer
-
-theorem buildMacroSeeds_attained {m n k : ℕ} (isMacroFn : Fin m → Bool)
-    (u v : Fin m → Fin n) (block : Fin n → Fin k) (w : Fin m → ℝ)
-    (B : Fin k) (d : ℝ) (hd : (buildMacroSeeds isMacroFn u v block w).val B = (d : WithTop ℝ)) :
-    ∃ e, isMacroFn e = true ∧ w e = d ∧ (block (u e) = B ∨ block (v e) = B) := by
-  unfold buildMacroSeeds at hd
-  simp only [Comp.bind_val', buildMacroEndpointOffers_val] at hd
-  have hm := reduceSeedOffers_attained (macroEndpointOffers isMacroFn u v block w (List.finRange m)) B d hd
-  obtain ⟨e,_,he,hw,hB⟩ := (mem_macroEndpointOffers isMacroFn u v block w _ B d).mp hm
-  exact ⟨e,he,hw,hB⟩
-
-theorem buildIndexedSeeds_id_val {n : ℕ} (values : Fin n → WithTop ℝ) :
-    (buildIndexedSeeds (fun x => x) values).val = values := by
-  funext x
-  apply le_antisymm
-  · exact (buildIndexedSeeds_correct (fun x => x) values x _).mp (le_refl _) x rfl
-  · apply (buildIndexedSeeds_correct (fun x => x) values x _).mpr
-    intro y hy
-    subst y
-    exact le_refl _
 
 variable {G : PosGraph} {T : SpanningTree G.toMultigraph} {b : ℕ}
   (D : OwnerDecomp G T b) (cert : RouteCertificate (projectedPivotGraph D)) (hmst : T.IsMST)
@@ -190,19 +135,21 @@ theorem buildIncomingStarSeeds_cost : (buildIncomingStarSeeds D cert hmst).cost 
   have hm := outerPrunedGraph_m_le D cert hmst
   have hn := card_augState_le D cert hmst
   change (buildIncomingStarSeeds D cert hmst).cost ≤ _ at h
+  have positive:=G.n_pos
   omega
 
 theorem buildOutgoingStarSeeds_cost : (buildOutgoingStarSeeds D cert hmst).cost ≤ 100 * (G.m + G.n) := by
   have hp := buildMacroSeeds_cost (outerRadialParams D cert hmst).isMacro
     (outerPrunedGraph D cert hmst).u (outerPrunedGraph D cert hmst).v (fun x => x)
     (outerPrunedGraph D cert hmst).w
-  change (buildPhysicalStarMin D cert hmst).cost ≤ G.n + 18 * (outerPrunedGraph D cert hmst).m at hp
+  change (buildPhysicalStarMin D cert hmst).cost ≤ G.n + 28 * (outerPrunedGraph D cert hmst).m+1 at hp
   have hi := buildIndexedSeeds_cost (fun x : Fin (Fintype.card (AugState D cert hmst)) => x)
     (outgoingStarValues D cert hmst (buildPhysicalStarMin D cert hmst).val)
   have hm := outerPrunedGraph_m_le D cert hmst
   have hn := card_augState_le D cert hmst
   unfold buildOutgoingStarSeeds
   simp only [Comp.bind_cost']
+  have positive:=G.n_pos
   omega
 
 end SSSP.Outer

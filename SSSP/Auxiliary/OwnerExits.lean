@@ -51,9 +51,9 @@ noncomputable def ownerExitDirection {n : ℕ} (p1 p2 : Fin n) (upper lower : �
       Comp.bind (Comp.doubleReal 4 upper) fun sixteenUpper => Comp.realLt sixteenUpper lower
 
 private theorem ownerExitDirection_cost {n : ℕ} (p1 p2 : Fin n) (upper lower : ℝ) :
-    (ownerExitDirection p1 p2 upper lower).cost ≤ 6 := by
+    (ownerExitDirection p1 p2 upper lower).cost ≤ 24 := by
   unfold ownerExitDirection
-  apply comp_bind_cost_bound _ _ 1 5 (by rfl)
+  apply comp_bind_cost_bound _ _ 1 23 (by rfl)
   intro samePiece
   cases samePiece
   · simp only [Bool.false_eq_true, ↓reduceIte, Comp.bind_cost', Comp.doubleReal_cost,
@@ -86,17 +86,17 @@ noncomputable def ownerExitAfterRoot {n : ℕ} (v p1 p2 : Fin n)
 
 private theorem ownerExitAfterRoot_cost {n : ℕ} (v p1 p2 : Fin n)
     (z upperTail upperHead lowerHead weight : ℝ) :
-    (ownerExitAfterRoot v p1 p2 z upperTail upperHead lowerHead weight).cost ≤ 10 := by
+    (ownerExitAfterRoot v p1 p2 z upperTail upperHead lowerHead weight).cost ≤ 28 := by
   unfold ownerExitAfterRoot
-  apply comp_bind_cost_bound _ _ 1 9 (by rfl)
+  apply comp_bind_cost_bound _ _ 1 27 (by rfl)
   intro nonneg
-  apply comp_bind_cost_bound _ _ 1 8 (by rfl)
+  apply comp_bind_cost_bound _ _ 1 26 (by rfl)
   intro tailOK
   cases nonneg <;> cases tailOK
   all_goals simp only [Bool.false_and, Bool.and_false, Bool.true_and, Bool.false_eq_true,
     ↓reduceIte, Comp.pure_cost]
   all_goals first | omega | skip
-  apply comp_bind_cost_bound _ _ 6 2 (ownerExitDirection_cost _ _ _ _)
+  apply comp_bind_cost_bound _ _ 24 2 (ownerExitDirection_cost _ _ _ _)
   intro directionOK
   cases directionOK
   · simp only [Bool.false_eq_true, ↓reduceIte, Comp.pure_cost]; omega
@@ -121,16 +121,16 @@ noncomputable def checkOwnerExit (I : OwnerExitIndex D cert)
 additions, independent of the edge lengths and their ratio. -/
 theorem checkOwnerExit_cost_le (I : OwnerExitIndex D cert)
     (u : Fin (auxGraph D cert).n) (e : Fin (auxGraph D cert).m) (z : ℝ) :
-    (checkOwnerExit D cert I u e z).cost ≤ 24 := by
+    (checkOwnerExit D cert I u e z).cost ≤ 42 := by
   unfold checkOwnerExit
-  apply comp_bind_cost_bound _ _ 2 22 (by rfl)
+  apply comp_bind_cost_bound _ _ 2 40 (by rfl)
   intro ends
-  apply comp_bind_cost_bound _ _ 1 21 (by rfl)
+  apply comp_bind_cost_bound _ _ 1 39 (by rfl)
   intro isForward
   dsimp only
-  apply comp_bind_cost_bound _ _ 7 14 (by rfl)
+  apply comp_bind_cost_bound _ _ 7 32 (by rfl)
   intro fields
-  apply comp_bind_cost_bound _ _ 2 12 (by rfl)
+  apply comp_bind_cost_bound _ _ 2 30 (by rfl)
   intro rootEnd
   cases rootEnd <;> cases hi : fields.1
   all_goals simp only [hi, Bool.false_or, Bool.true_or, Bool.false_eq_true, ↓reduceIte, Comp.pure_cost]
@@ -157,7 +157,7 @@ adjacency length, including each actual cons operation. -/
 theorem scanOwnerExits_cost_le (I : OwnerExitIndex D cert)
     (u : Fin (auxGraph D cert).n) (z : ℝ)
     (es : List (Fin (auxGraph D cert).m)) (offers : List (Fin (auxGraph D cert).n × ℝ)) :
-    (scanOwnerExits D cert I u z es offers).cost ≤ 25 * es.length := by
+    (scanOwnerExits D cert I u z es offers).cost ≤ 43 * es.length := by
   induction es generalizing offers with
   | nil => simp only [scanOwnerExits, Comp.pure_cost, List.length_nil, mul_zero, le_refl]
   | cons e rest ih =>

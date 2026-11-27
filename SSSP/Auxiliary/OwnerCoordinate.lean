@@ -352,7 +352,7 @@ theorem lambdaEdge_nonneg (e : Fin G.m) : 0 ≤ lambdaEdge D cert e := by
   · unfold lambdaEdge; split_ifs; rfl
 
 theorem dEdge_nonneg (e : Fin G.m) : 0 ≤ dEdge D cert e :=
-  mul_nonneg (by linarith [cert.P_ge_one]) (lambdaEdge_nonneg D cert e)
+  mul_nonneg (show 0≤cert.P from Nat.cast_nonneg cert.pCeil) (lambdaEdge_nonneg D cert e)
 
 theorem lambdaEdge_eq_zero_of_intraowner {e : Fin G.m}
     (heq : D.owner (G.u e) = D.owner (G.v e)) : lambdaEdge D cert e = 0 := by
@@ -363,7 +363,7 @@ theorem lambdaEdge_eq_zero_of_intraowner {e : Fin G.m}
 
 theorem dEdge_eq_zero_of_intraowner {e : Fin G.m}
     (heq : D.owner (G.u e) = D.owner (G.v e)) : dEdge D cert e = 0 := by
-  simp [dEdge, lambdaEdge_eq_zero_of_intraowner D cert heq]
+  simp only [dEdge, lambdaEdge_eq_zero_of_intraowner D cert heq,mul_zero]
 
 theorem lambdaEdge_le_projWeight {e : Fin G.m}
     (hne : D.owner (G.u e) ≠ D.owner (G.v e)) :
@@ -458,7 +458,7 @@ theorem macro_weight_bounds (hmst : T.IsMST) {e : Fin G.m}
     lambdaEdge D cert e / (2 * (D.h : ℝ) + 1) ≤ G.w e ∧
       G.w e < 2 * cert.P * lambdaEdge D cert e := by
   obtain ⟨hne, hlt⟩ := (isOuterMacro_iff D cert e).mp hm
-  refine ⟨?_, by simpa [dEdge, mul_assoc] using hlt⟩
+  refine ⟨?_, by simpa only [dEdge, mul_assoc] using hlt⟩
   have h1 : lambdaEdge D cert e ≤ projWeight D e := lambdaEdge_le_projWeight D cert hne
   have h2 : projWeight D e ≤ (2 * (D.h : ℝ) + 1) * G.w e :=
     projWeight_le_of_interowner D hmst hne
@@ -475,7 +475,7 @@ theorem computeDetourPow2_val (pExp : ℕ) (lam : ℝ) :
   Comp.doubleReal_val pExp lam
 
 theorem computeDetourPow2_cost (pExp : ℕ) (lam : ℝ) :
-    (computeDetourPow2 pExp lam).cost = pExp :=
+    (computeDetourPow2 pExp lam).cost = 5*pExp+2 :=
   Comp.doubleReal_cost pExp lam
 
 end DetourAndMacro

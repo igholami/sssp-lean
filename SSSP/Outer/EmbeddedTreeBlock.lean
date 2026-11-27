@@ -1,17 +1,21 @@
 import SSSP.Outer.TreeBottleneckCorrectness
 import SSSP.Outer.BlockTableConstruction
+import SSSP.Primitives.DependentTableValues
 
 set_option autoImplicit false
 namespace SSSP.Outer
 open SSSP.Model SSSP.Primitives SSSP.Local
 open scoped Classical
 
-/-- A concrete undirected block embedded in a global weighted state graph. -/
+/-- An implemented undirected block closure. Nonloop internal arcs must be
+represented locally; self loops need no tree edge because relaxation against
+one's own label cannot improve it. -/
 structure EmbeddedTreeBlock (G : WeightedDigraph) (region : Fin G.k → Prop) where
   graph : Multigraph
   tree : SpanningTree graph
   isMST : tree.IsMST
   root : Fin graph.n
+  rooted : RootedWeightedTree tree root := (buildRootedWeightedTree tree root).val
   embed : Fin graph.n → Fin G.k
   injective : Function.Injective embed
   range_iff : ∀ v, region v ↔ ∃ i, embed i = v
@@ -22,8 +26,69 @@ structure EmbeddedTreeBlock (G : WeightedDigraph) (region : Fin G.k → Prop) wh
 namespace EmbeddedTreeBlock
 variable {G : WeightedDigraph} {region : Fin G.k → Prop} (N : EmbeddedTreeBlock G region)
 
+noncomputable def readLocalSeed (labels : Fin G.k → WithTop ℝ) (i : Fin N.graph.n) : Comp (WithTop ℝ) :=
+  Comp.bind (Comp.emit .arrayRead (N.embed i)) fun vertex => Comp.emit .arrayRead (labels vertex)
+
+@[simp] theorem readLocalSeed_val (labels : Fin G.k → WithTop ℝ) (i : Fin N.graph.n) :
+    (N.readLocalSeed labels i).val=labels (N.embed i) := rfl
+@[simp] theorem readLocalSeed_cost (labels : Fin G.k → WithTop ℝ) (i : Fin N.graph.n) :
+    (N.readLocalSeed labels i).cost=2 := rfl
+
+noncomputable def buildLocalSeeds (labels : Fin G.k → WithTop ℝ) : Comp (Fin N.graph.n → WithTop ℝ) :=
+  buildDependentTable (N.readLocalSeed labels)
+
+@[simp] theorem buildLocalSeeds_val (labels : Fin G.k → WithTop ℝ) (i : Fin N.graph.n) :
+    (N.buildLocalSeeds labels).val i=labels (N.embed i) := by
+  rw [buildLocalSeeds,buildDependentTable_val,readLocalSeed_val]
+@[simp] theorem buildLocalSeeds_cost (labels : Fin G.k → WithTop ℝ) :
+    (N.buildLocalSeeds labels).cost=4*N.graph.n := by
+  rw [buildLocalSeeds,buildDependentTable_cost]
+  simp only [readLocalSeed_cost,List.map_const',List.sum_replicate,List.length_finRange,smul_eq_mul]
+  omega
+
 noncomputable def solveLocal (labels : Fin G.k → WithTop ℝ) :=
-  treeBottleneck N.graph N.tree N.root (fun i => labels (N.embed i))
+  Comp.bind (N.buildLocalSeeds labels) fun seed =>
+    buildAndPropagateTree N.rooted.forest N.rooted.weight
+      (fun v => by rw [N.rooted.weight_eq];exact canonicalParentWeight_nonneg N.tree N.root v) seed
+
+private theorem rootedWeightedTree_unique {H : Multigraph} {T : SpanningTree H} {root : Fin H.n}
+    (a b : RootedWeightedTree T root) : a=b := by
+  rcases a with ⟨fa,hfa,wa,hwa⟩
+  rcases b with ⟨fb,hfb,wb,hwb⟩
+  subst fa
+  subst fb
+  subst wa
+  subst wb
+  rfl
+
+ theorem solveLocal_val_eq_treeBottleneck (labels : Fin G.k → WithTop ℝ) :
+    (N.solveLocal labels).val=(treeBottleneck N.graph N.tree N.root (fun i => labels (N.embed i))).val := by
+  have hs : (N.buildLocalSeeds labels).val=(fun i => labels (N.embed i)) :=
+    funext (N.buildLocalSeeds_val labels)
+  have hr := rootedWeightedTree_unique N.rooted (buildRootedWeightedTree N.tree N.root).val
+  unfold solveLocal treeBottleneck
+  simp only [Comp.bind_val']
+  rw [hs]
+  exact congrArg (fun rooted : RootedWeightedTree N.tree N.root =>
+    (buildAndPropagateTree rooted.forest rooted.weight
+      (fun v => by rw [rooted.weight_eq];exact canonicalParentWeight_nonneg N.tree N.root v)
+      (fun i => labels (N.embed i))).val) hr
+
+ theorem solveLocal_correct (labels : Fin G.k → WithTop ℝ) (hn : ∀v,0≤labels v)
+    (v : Fin N.graph.n) (lo : WithTop ℝ) :
+    lo≤(N.solveLocal labels).val v ↔ ∀s,lo≤max (labels (N.embed s)) (b_T N.tree s v : WithTop ℝ) := by
+  rw [N.solveLocal_val_eq_treeBottleneck]
+  exact treeBottleneck_correct N.tree N.root _ (fun i => hn (N.embed i)) v lo
+
+ theorem solveLocal_cost (labels : Fin G.k → WithTop ℝ) :
+    (N.solveLocal labels).cost≤56*N.graph.n+2 := by
+  have hs := N.buildLocalSeeds_cost labels
+  have hp := buildAndPropagateTree_cost N.rooted.forest N.rooted.weight
+    (fun v => by rw [N.rooted.weight_eq];exact canonicalParentWeight_nonneg N.tree N.root v)
+    (N.buildLocalSeeds labels).val
+  unfold solveLocal
+  rw [Comp.bind_cost']
+  omega
 
 noncomputable def close (labels : Fin G.k → WithTop ℝ) : Comp (Fin G.k → WithTop ℝ) :=
   let localResult := N.solveLocal labels
@@ -32,14 +97,15 @@ noncomputable def close (labels : Fin G.k → WithTop ℝ) : Comp (Fin G.k → W
 
  theorem solveLocal_le_seed (labels : Fin G.k → WithTop ℝ) (i : Fin N.graph.n) :
     (N.solveLocal labels).val i ≤ labels (N.embed i) := by
-  let rooted := (buildRootedWeightedTree N.tree N.root).val
+  let rooted := N.rooted
+  let seeds := N.buildLocalSeeds labels
   have h := buildAndPropagateTree_correct rooted.forest rooted.weight
-    (fun v => by rw [rooted.weight_eq]; exact canonicalParentWeight_nonneg N.tree N.root v)
-    (fun j => labels (N.embed j))
+    (fun v => by rw [rooted.weight_eq];exact canonicalParentWeight_nonneg N.tree N.root v) seeds.val
   let network := (buildRootedBottleneckNetwork rooted.forest rooted.weight
-    (fun v => by rw [rooted.weight_eq]; exact canonicalParentWeight_nonneg N.tree N.root v)).val
-  exact (h i ((N.solveLocal labels).val i)).mp (le_refl _) i
+    (fun v => by rw [rooted.weight_eq];exact canonicalParentWeight_nonneg N.tree N.root v)).val
+  have hi := (h i ((N.solveLocal labels).val i)).mp (le_refl _) i
     (@WeightedDigraph.Walk.nil network.fullGraph i)
+  simpa only [seeds,N.buildLocalSeeds_val,carryBottleneck] using hi
 
  theorem close_at (labels : Fin G.k → WithTop ℝ) (i : Fin N.graph.n) :
     (N.close labels).val (N.embed i) = (N.solveLocal labels).val i := by
@@ -63,7 +129,7 @@ noncomputable def close (labels : Fin G.k → WithTop ℝ) : Comp (Fin G.k → W
 
  theorem solveLocal_nonneg (labels : Fin G.k → WithTop ℝ) (hn : ∀ v, 0 ≤ labels v)
     (i : Fin N.graph.n) : 0 ≤ (N.solveLocal labels).val i := by
-  exact (treeBottleneck_correct N.tree N.root _ (fun j => hn (N.embed j)) i 0).mpr
+  exact (N.solveLocal_correct labels hn i 0).mpr
     (fun j => (hn (N.embed j)).trans (le_max_left _ _))
 
  theorem close_nonneg (labels : Fin G.k → WithTop ℝ) (hn : ∀ v, 0 ≤ labels v) :
@@ -77,8 +143,7 @@ noncomputable def close (labels : Fin G.k → WithTop ℝ) : Comp (Fin G.k → W
     (i j : Fin N.graph.n) (e : Fin N.graph.m) (he : N.graph.EdgeStep i j e) :
     (N.solveLocal labels).val j ≤ max ((N.solveLocal labels).val i) (N.graph.w e : WithTop ℝ) := by
   let value := (N.solveLocal labels).val
-  have hs := treeBottleneck_correct N.tree N.root (fun i => labels (N.embed i))
-    (fun i => hn (N.embed i))
+  have hs := N.solveLocal_correct labels hn
   by_cases hw : value j ≤ (N.graph.w e : WithTop ℝ)
   · exact hw.trans (le_max_right _ _)
   · have hji : value j ≤ value i := by
@@ -98,6 +163,10 @@ noncomputable def close (labels : Fin G.k → WithTop ℝ) : Comp (Fin G.k → W
  theorem close_internal (labels : Fin G.k → WithTop ℝ) (hn : ∀ v, 0 ≤ labels v)
     (u v : Fin G.k) (w : ℝ) (hu : region u) (hv : region v) (he : (v,w) ∈ G.adj u) :
     (N.close labels).val v ≤ max ((N.close labels).val u) (w : WithTop ℝ) := by
+  by_cases hsame : u=v
+  · subst v
+    exact le_max_left _ _
+  have hne : u≠v := hsame
   obtain ⟨i,j,e,hi,hj,hstep,hw⟩ := N.internal_arc u v w hu hv he
   subst u
   subst v
@@ -124,7 +193,7 @@ noncomputable def liftLocalWalk : ∀ {s v : Fin N.graph.n},
   apply scatterBlockLabels_preserves N.embed (N.solveLocal labels).val _
     (fun v d => ∀ lo, (∀ s (p : G.Walk s v), lo ≤ carryBottleneck p (seed s)) → lo ≤ d) labels hf
   intro j _ lo hlo
-  apply (treeBottleneck_correct N.tree N.root _ (fun i => hn (N.embed i)) j lo).mpr
+  apply (N.solveLocal_correct labels hn j lo).mpr
   intro i
   let p := treePath N.tree i j
   let w := (b_T N.tree i j : WithTop ℝ)
@@ -141,8 +210,7 @@ noncomputable def liftLocalWalk : ∀ {s v : Fin N.graph.n},
     exact hsource.trans (le_max_left _ _)
 
  theorem close_cost (labels : Fin G.k → WithTop ℝ) : (N.close labels).cost ≤ 106 * N.graph.n + 4 := by
-  have ht : (N.solveLocal labels).cost ≤ 103 * N.graph.n + 4 :=
-    treeBottleneck_cost N.tree N.root (fun i => labels (N.embed i))
+  have ht := N.solveLocal_cost labels
   have hsc := scatterBlockLabels_cost N.embed (N.solveLocal labels).val (List.finRange N.graph.n) labels
   have hc : (N.close labels).cost = (N.solveLocal labels).cost +
       (scatterBlockLabels N.embed (N.solveLocal labels).val (List.finRange N.graph.n) labels).cost :=

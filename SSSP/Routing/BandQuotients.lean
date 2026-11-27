@@ -134,7 +134,7 @@ private theorem assignBandsAux_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (tExp :
         res.anchors[q.1] ≤ w s(q.2.1, q.2.2) ∧
         w s(q.2.1, q.2.2) < (2 : ℝ) ^ tExp * res.anchors[q.1]) ∧
       (assignBandsAux w tExp es cur anchorsRev outRev).cost ≤
-        (tExp + 4) * es.length + 2 * outRev.length := by
+        (5 * tExp + 5) * es.length + 2 * outRev.length := by
   have hpow2 : (2 : ℝ) ≤ (2 : ℝ) ^ tExp := by
     calc (2 : ℝ) = (2 : ℝ) ^ 1 := by ring
       _ ≤ (2 : ℝ) ^ tExp := pow_le_pow_right₀ (by norm_num) htExp
@@ -176,7 +176,7 @@ private theorem assignBandsAux_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (tExp :
         by simpa using hih.2.1, hih.2.2.1, hih.2.2.2.1, hih.2.2.2.2.1, ?_⟩
       have hc := hih.2.2.2.2.2
       simp only [List.length_singleton] at hc
-      have hmul : (tExp + 4) * (rest.length + 1) = (tExp + 4) * rest.length + (tExp + 4) := by ring
+      have hmul : (5 * tExp + 5) * (rest.length + 1) = (5 * tExp + 5) * rest.length + (5 * tExp + 5) := by ring
       omega
     | some pair =>
       rcases pair with ⟨curIdx, curLim⟩
@@ -207,7 +207,7 @@ private theorem assignBandsAux_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (tExp :
           exact hm
         · have hc := hih.2.2.2.2.2
           simp only [List.length_cons] at hc
-          have hmul : (tExp + 4) * (rest.length + 1) = (tExp + 4) * rest.length + (tExp + 4) := by ring
+          have hmul : (5 * tExp + 5) * (rest.length + 1) = (5 * tExp + 5) * rest.length + (5 * tExp + 5) := by ring
           omega
       · have hdec : (Comp.realLt (w s(p.1, p.2)) curLim).val = false := by simp [Comp.realLt, hlt]
         simp only [hdec, Bool.false_eq_true, ↓reduceIte, Comp.bind_val', Comp.bind_cost',
@@ -274,8 +274,8 @@ private theorem assignBandsAux_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (tExp :
           exact hm
         · have hc : (assignBandsAux w tExp rest (some (anchorsRev.length, (2 : ℝ) ^ tExp * w s(p.1, p.2)))
               (w s(p.1, p.2) :: anchorsRev) ((anchorsRev.length, p) :: outRev)).cost ≤
-              (tExp + 4) * rest.length + 2 * (outRev.length + 1) := by simpa [newAnch, newOut] using hih.2.2.2.2.2
-          have hmul : (tExp + 4) * (rest.length + 1) = (tExp + 4) * rest.length + (tExp + 4) := by ring
+              (5 * tExp + 5) * rest.length + 2 * (outRev.length + 1) := by simpa [newAnch, newOut] using hih.2.2.2.2.2
+          have hmul : (5 * tExp + 5) * (rest.length + 1) = (5 * tExp + 5) * rest.length + (5 * tExp + 5) := by ring
           omega
 
 theorem partitionBands_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
@@ -291,7 +291,7 @@ theorem partitionBands_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     (∀ q ∈ res.assigned, ∃ hb : q.1 < res.anchors.length,
       res.anchors[q.1] ≤ S.w s(q.2.1, q.2.2) ∧
       S.w s(q.2.1, q.2.2) < (TParam t : ℝ) * res.anchors[q.1]) ∧
-    (partitionBands S sortedEdges).cost ≤ (uParam t + 6) * S.E.card := by
+    (partitionBands S sortedEdges).cost ≤ (5 * uParam t + 15) * S.E.card := by
   have htExp : 1 ≤ Nat.clog 2 (4 * t) := Nat.clog_pos (by norm_num) (by omega)
   have hpos : ∀ p ∈ sortedEdges, 0 < S.w s(p.1, p.2) :=
     fun p hp => S.edgeList_w_pos (hperm.subset hp)
@@ -2042,8 +2042,8 @@ theorem contractBelow_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (t2Exp : ℕ) (a
       E_all = E_new ∪ (res.2.map fun p => s(p.1, p.2)).toFinset ∧
       res.2.length ≤ fEdges.length ∧
       (contractBelow w t2Exp a uf fEdges).cost + 2 * slPotential res.1 +
-          (t2Exp + 8) * res.2.length ≤
-        (t2Exp + 8) * fEdges.length + (t2Exp + 1) + 2 * slPotential uf := by
+          (5 * t2Exp + 10) * res.2.length ≤
+        (5 * t2Exp + 10) * fEdges.length + (5 * t2Exp + 3) + 2 * slPotential uf := by
   intro fEdges
   induction fEdges with
   | nil =>
@@ -2080,9 +2080,9 @@ theorem contractBelow_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (t2Exp : ℕ) (a
       have hc1 : (slUnion uf u v).cost + 2 * slPotential uf1 ≤ 7 + 2 * slPotential uf := hu_spec.2.2.2.2
       have hc2 : (contractBelow w t2Exp a uf1 rest).cost +
           2 * slPotential (contractBelow w t2Exp a uf1 rest).val.1 +
-          (t2Exp + 8) * (contractBelow w t2Exp a uf1 rest).val.2.length ≤
-          (t2Exp + 8) * rest.length + (t2Exp + 1) + 2 * slPotential uf1 := hih.2.2.2.2.2
-      have hmul : (t2Exp + 8) * (rest.length + 1) = (t2Exp + 8) * rest.length + (t2Exp + 8) := by ring
+          (5 * t2Exp + 10) * (contractBelow w t2Exp a uf1 rest).val.2.length ≤
+          (5 * t2Exp + 10) * rest.length + (5 * t2Exp + 3) + 2 * slPotential uf1 := hih.2.2.2.2.2
+      have hmul : (5 * t2Exp + 10) * (rest.length + 1) = (5 * t2Exp + 10) * rest.length + (5 * t2Exp + 10) := by ring
       omega
     · have hdec : (Comp.realLt ((2 : ℝ) ^ t2Exp * w s(u, v)) a).val = false := by
         simp [Comp.realLt, hlt]
@@ -2137,8 +2137,8 @@ theorem dropBelow_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (t2Exp : ℕ) (a : �
       out = es.filter (fun p => decide (a ≤ (2 : ℝ) ^ t2Exp * w s(p.1, p.2))) ∧
       out.Pairwise (fun p q => w s(p.1, p.2) ≤ w s(q.1, q.2)) ∧
       out.length ≤ es.length ∧
-      (dropBelow w t2Exp a es).cost + (t2Exp + 1) * out.length ≤
-        (t2Exp + 1) * es.length + (t2Exp + 1) := by
+      (dropBelow w t2Exp a es).cost + (5 * t2Exp + 3) * out.length ≤
+        (5 * t2Exp + 3) * es.length + (5 * t2Exp + 3) := by
   intro es
   induction es with
   | nil => intro _; simp [dropBelow]
@@ -2157,7 +2157,7 @@ theorem dropBelow_spec {t : ℕ} (w : Sym2 (Fin t) → ℝ) (t2Exp : ℕ) (a : �
       refine ⟨by rw [List.filter_cons, if_neg (by simp [hnot])]; exact hih.1,
         hih.2.1, by have := hih.2.2.1; omega, ?_⟩
       have hc := hih.2.2.2
-      have hmul : (t2Exp + 1) * (rest.length + 1) = (t2Exp + 1) * rest.length + (t2Exp + 1) := by ring
+      have hmul : (5 * t2Exp + 3) * (rest.length + 1) = (5 * t2Exp + 3) * rest.length + (5 * t2Exp + 3) := by ring
       omega
     · have hdec : (Comp.realLt ((2 : ℝ) ^ t2Exp * w s(p.1, p.2)) a).val = false := by
         simp [Comp.realLt, hlt]
@@ -2657,5 +2657,71 @@ theorem sum_quotient_sizes_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     _ = 3 * ∑ b : Fin anchors.length, (qds b).Q.m := (Finset.mul_sum _ _ _).symm
     _ ≤ 3 * (5 * S.E.card) := Nat.mul_le_mul_left 3 hsum_m
     _ = 15 * S.E.card := by ring
+
+/-! Erased-reference interfaces for actual retained-record quotient construction.
+These aliases expose existing proofs without adding runtime primitives. -/
+abbrev QuotientLocalIdInv := @LocalIdInv
+abbrev assignQuotientLocalIdsReference := @assignLocalIdsAux
+abbrev assignQuotientLocalIdsReference_spec := @assignLocalIdsAux_spec
+noncomputable abbrev mapQuotientEdgesReference := @mapQuotientEdges
+noncomputable abbrev mapQuotientEdgesReference_spec := @mapQuotientEdges_spec
+
+theorem kruskalLoop_parent_inc {t : ℕ} (S : SampleGraph t)
+    (assigned : List (ℕ × Fin t × Fin t))
+    (hperm : (assigned.map Prod.snd).Perm S.edgeList)
+    (hsort : assigned.Pairwise (fun a b => S.w s(a.2.1,a.2.2)≤S.w s(b.2.1,b.2.2))) :
+    ∀x p,(kruskalLoop S.w (kruskalInit t) assigned).val.parent x=some p → x.val<p.val := by
+  have hloop := kruskalLoop_spec S.w assigned ∅ (kruskalInit t) (kruskalInit_inv S.w) (by simp) hsort
+    (fun q hq =>S.edgeList_ne (hperm.subset (List.mem_map.mpr ⟨q,hq,rfl⟩)))
+  exact fun x p h =>(hloop.1.parent_inc x p h).1
+
+theorem assignQuotientLocalIdsReference_nil {t : ℕ} (comp : Fin t→Fin t)
+    (ids : Fin t→Option ℕ) (next : ℕ) :
+    assignQuotientLocalIdsReference comp [] ids next=Comp.pure (ids,next) := rfl
+
+theorem assignQuotientLocalIdsReference_cons {t : ℕ} (comp : Fin t→Fin t)
+    (u v : Fin t) (rest : List (Fin t×Fin t)) (ids : Fin t→Option ℕ) (next : ℕ) :
+    assignQuotientLocalIdsReference comp ((u,v)::rest) ids next=
+      Comp.bind (Comp.emitN .arrayRead 2 (comp u,comp v)) (fun cs =>
+        if cs.1=cs.2 then assignQuotientLocalIdsReference comp rest ids next else
+        Comp.bind (Comp.emit .arrayRead (ids cs.1)) (fun id1 =>
+        let (ids1,next1) := match id1 with
+          | some _ =>(ids,next)
+          | none =>(Function.update ids cs.1 (some next),next+1)
+        Comp.bind (Comp.emit .arrayRead (ids1 cs.2)) (fun id2 =>
+        let (ids2,next2) := match id2 with
+          | some _ =>(ids1,next1)
+          | none =>(Function.update ids1 cs.2 (some next1),next1+1)
+        Comp.bind (Comp.emitN .arrayWrite 2 (ids2,next2)) (fun st =>
+          assignQuotientLocalIdsReference comp rest st.1 st.2)))) := rfl
+
+theorem mapQuotientEdgesReference_nil {t v : ℕ} (w : Sym2 (Fin t)→ℝ)
+    (comp : Fin t→Fin t) (ids : Fin t→Option ℕ) (hv : ∀c k,ids c=some k→k<v) :
+    mapQuotientEdgesReference w comp ids hv []=Comp.pure [] := rfl
+
+theorem mapQuotientEdgesReference_cons {t v : ℕ} (w : Sym2 (Fin t)→ℝ)
+    (comp : Fin t→Fin t) (ids : Fin t→Option ℕ) (hv : ∀c k,ids c=some k→k<v)
+    (u z : Fin t) (rest : List (Fin t×Fin t)) :
+    mapQuotientEdgesReference w comp ids hv ((u,z)::rest)=
+      Comp.bind (Comp.emitN .arrayRead 2 ()) (fun _ =>
+        if comp u=comp z then mapQuotientEdgesReference w comp ids hv rest else
+        Comp.bind (Comp.emitN .arrayRead 2 ()) (fun _ =>
+          match h1 : ids (comp u),h2 : ids (comp z) with
+          | some k1,some k2 =>
+            Comp.bind (mapQuotientEdgesReference w comp ids hv rest) (fun tail =>
+              Comp.emit .arrayWrite ((⟨k1,hv (comp u) k1 h1⟩,⟨k2,hv (comp z) k2 h2⟩,w s(u,z))::tail))
+          | _,_ =>mapQuotientEdgesReference w comp ids hv rest)) := rfl
+
+theorem quotientLocalIdInv_empty (t : ℕ) : QuotientLocalIdInv (fun _ : Fin t =>none) 0 :=
+  ⟨(by intro c k h;cases h),(by intro c d k h;cases h),(by simp)⟩
+
+theorem quotientLocalIdInv_lt_next {t : ℕ} {ids : Fin t→Option ℕ} {next : ℕ}
+    (h : QuotientLocalIdInv ids next) : ∀c k,ids c=some k→k<next := h.lt_next
+
+theorem quotientLocalIdInv_inj {t : ℕ} {ids : Fin t→Option ℕ} {next : ℕ}
+    (h : QuotientLocalIdInv ids next) : ∀c d k,ids c=some k→ids d=some k→c=d := h.inj
+
+theorem quotientLocalIdInv_card_eq {t : ℕ} {ids : Fin t→Option ℕ} {next : ℕ}
+    (h : QuotientLocalIdInv ids next) : next=(Finset.univ.filter fun c : Fin t =>(ids c).isSome).card := h.card_eq
 
 end SSSP.Routing

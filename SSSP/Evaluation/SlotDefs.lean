@@ -13,6 +13,7 @@ import Mathlib.Tactic
 -/
 
 set_option autoImplicit false
+set_option backward.isDefEq.respectTransparency false
 
 namespace SSSP.Evaluation
 
@@ -44,7 +45,7 @@ theorem reduceInitOffers_spec {phys : Multigraph} (D : StateGraph phys)
     (∀ (x : Fin D.N) (v : ℝ), (x, v) ∈ initList → res x ≤ (v : WithTop ℝ)) ∧
     (∀ (x : Fin D.N) (c : WithTop ℝ),
       (∀ (v : ℝ), (x, v) ∈ initList → c ≤ (v : WithTop ℝ)) → c ≤ res x) ∧
-    (reduceInitOffers D initList).cost ≤ D.N + 5 * initList.length := by
+    (reduceInitOffers D initList).cost ≤ D.N + 10 * initList.length + 1 := by
   let step : (Fin D.N → WithTop ℝ) → Fin D.N × ℝ → Comp (Fin D.N → WithTop ℝ) :=
     fun arr item =>
       Comp.bind (Comp.emit .arrayRead (arr item.1)) fun cur =>
@@ -55,12 +56,13 @@ theorem reduceInitOffers_spec {phys : Multigraph} (D : StateGraph phys)
       (∀ x, r x ≤ arr x) ∧
       (∀ x v, (x, v) ∈ ls → r x ≤ (v : WithTop ℝ)) ∧
       (∀ x c, c ≤ arr x → (∀ v, (x, v) ∈ ls → c ≤ (v : WithTop ℝ)) → c ≤ r x) ∧
-      (Comp.foldlM step arr ls).cost = 5 * ls.length := by
+      (Comp.foldlM step arr ls).cost = 10 * ls.length + 1 := by
     intro ls
     induction ls with
     | nil =>
       intro arr
-      exact ⟨fun _ => le_refl _, (fun _ _ h => by cases h), fun _ _ h _ => h, by simp [Comp.foldlM]⟩
+      rw [Fold.nil_val]
+      exact ⟨fun _ => le_refl _, (fun _ _ h => by cases h), fun _ _ h _ => h, by simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]⟩
     | cons hd tl ih =>
       intro arr
       have hsv : (step arr hd).val = Function.update arr hd.1 (min (arr hd.1) (hd.2 : WithTop ℝ)) := by
@@ -68,7 +70,7 @@ theorem reduceInitOffers_spec {phys : Multigraph} (D : StateGraph phys)
       have hsc : (step arr hd).cost = 5 := by
         simp only [step, Comp.bind_cost', Comp.emit_cost, KeyEntry.compWithTopMin_cost]
       have hrec := ih (step arr hd).val
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.length_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.length_cons]
       refine ⟨?_, ?_, ?_, by omega⟩
       · intro x
         refine (hrec.1 x).trans ?_
@@ -112,11 +114,11 @@ theorem sfm_budget_le {k : ℕ} (hk : 1 ≤ k) :
       ((400 + blocked1SFM.findCost + blockedSplitOverhead blocked1SFM) +
        (400 + dyadicSFM.findCost + blockedSplitOverhead dyadicSFM) + 80) +
       80 * Nat.clog 2 (sfmBlockSize (sfmBlockSize k)) := by
-    simp only [splitFindminSFM, blocked1SFM, blockedSFM, dyadicSFM]
+    simp only [splitFindminSFM, blocked1SFM, blockedSFM, dyadicSFM, specDyadicSFM]
     ring
   have hconst_nat : (400 + blocked1SFM.findCost + blockedSplitOverhead blocked1SFM) +
       (400 + dyadicSFM.findCost + blockedSplitOverhead dyadicSFM) + 80 ≤ 4000 := by
-    simp only [blocked1SFM, blockedSplitOverhead, blockedSFM, dyadicSFM]
+    simp only [blocked1SFM, blockedSplitOverhead, blockedSFM, dyadicSFM, specDyadicSFM]
     norm_num
   have hbs1 : sfmBlockSize k ≤ L k := by
     unfold sfmBlockSize L
@@ -235,7 +237,7 @@ theorem buildChildTablesAll_spec {phys : Multigraph} {D : StateGraph phys}
     (∀ X : Fin ONH.K, res.2.1 X = (ONH.childOrder X).length) ∧
     (∀ (X c : Fin ONH.K), ONH.forest.parent c = some X →
       res.2.2 c = (ONH.childOrder X).idxOf c) ∧
-    (buildChildTablesAll ONH).cost ≤ 4 * ONH.K := by
+    (buildChildTablesAll ONH).cost ≤ 9 * ONH.K + 1 := by
   let step := fun (st : (Fin ONH.K → ℕ → Option (Fin ONH.K)) × (Fin ONH.K → ℕ) × (Fin ONH.K → ℕ))
       (X : Fin ONH.K) =>
     Comp.bind (buildChildTablesOne 0 (fun _ => none) st.2.2 (ONH.childOrder X)) fun r =>
@@ -251,19 +253,20 @@ theorem buildChildTablesAll_spec {phys : Multigraph} {D : StateGraph phys}
       (∀ X ∉ Xs, out.2.1 X = st.2.1 X) ∧
       (∀ X ∈ Xs, ∀ c, ONH.forest.parent c = some X → out.2.2 c = (ONH.childOrder X).idxOf c) ∧
       (∀ c, (∀ X ∈ Xs, ONH.forest.parent c ≠ some X) → out.2.2 c = st.2.2 c) ∧
-      (Comp.foldlM step st Xs).cost = (Xs.map fun X => 2 * (ONH.childOrder X).length + 2).sum := by
+      (Comp.foldlM step st Xs).cost = (Xs.map fun X => 2 * (ONH.childOrder X).length + 2).sum + 5 * Xs.length + 1 := by
     intro Xs
     induction Xs with
     | nil =>
       intro st _
+      rw [Fold.nil_val]
       exact ⟨(fun _ h => by cases h), fun _ _ => rfl, (fun _ h => by cases h), fun _ _ => rfl,
-        (fun _ h => by cases h), fun _ _ => rfl, by simp [Comp.foldlM]⟩
+        (fun _ h => by cases h), fun _ _ => rfl, by simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]⟩
     | cons Y rest ih =>
       intro st hnd
       obtain ⟨hY_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       have hb := buildChildTablesOne_spec (ONH.childOrder Y) 0 (fun _ => none) st.2.2 (ONH.childOrder_nodup Y)
       have hrec := ih (step st Y).val hrest_nd
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons, List.length_cons]
       have hsc : (step st Y).cost = 2 * (ONH.childOrder Y).length + 2 := by
         simp only [step, Comp.bind_cost', Comp.emitN_cost, hb.2.2.2.2]
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_, by omega⟩
@@ -341,6 +344,7 @@ theorem buildChildTablesAll_spec {phys : Multigraph} {D : StateGraph phys}
   change (Comp.foldlM step _ (List.finRange ONH.K)).cost ≤ _
   rw [hall.2.2.2.2.2.2, hlist_sum, Finset.sum_add_distrib, ← Finset.mul_sum,
     Finset.sum_const, Finset.card_univ, Fintype.card_fin, smul_eq_mul]
+  simp only [List.length_finRange]
   omega
 
 /-- Pure assembly of `EvalAux ONH`. -/
@@ -357,21 +361,39 @@ noncomputable def assembleEvalAux {phys : Multigraph} {D : StateGraph phys}
     childLen_spec := h.2.1
     childIdx_spec := h.2.2.1 }
 
-/-- Build `EvalAux ONH` in `O(K)` operations. -/
+private def evalAuxBindWith {α β : Type} (c : Comp α)
+    (next : (a : α) → a = c.val → Comp β) : Comp β :=
+  let rest := next c.val rfl
+  ⟨rest.val,c.trace ++ rest.trace⟩
+
+@[simp] private theorem evalAuxBindWith_cost {α β : Type} (c : Comp α)
+    (next : (a : α) → a = c.val → Comp β) :
+    (evalAuxBindWith c next).cost = c.cost + (next c.val rfl).cost := List.length_append
+
+/-- Actual returned tree and child-table indices are retained in the runtime
+auxiliary object. The equality certificate transports only their proofs. -/
 noncomputable def buildEvalAux {phys : Multigraph} {D : StateGraph phys}
     (ONH : OrderedNormalizedHierarchy D) : Comp (EvalAux ONH) :=
-  Comp.bind (buildTreeQueries ONH.forest) fun _ =>
-  Comp.bind (buildChildTablesAll ONH) fun _ =>
-  Comp.pure (assembleEvalAux ONH)
+  Comp.bind (buildTreeQueries ONH.forest) fun hIdx =>
+  evalAuxBindWith (buildChildTablesAll ONH) fun res hres =>
+  Comp.pure {
+    hIdx := hIdx
+    childArr := res.1
+    childLen := res.2.1
+    childIdx := res.2.2
+    childArr_spec := by simpa only [hres] using (buildChildTablesAll_spec ONH).1
+    childLen_spec := by simpa only [hres] using (buildChildTablesAll_spec ONH).2.1
+    childIdx_spec := by simpa only [hres] using (buildChildTablesAll_spec ONH).2.2.1 }
 
 theorem buildEvalAux_cost_le {phys : Multigraph} {D : StateGraph phys}
     (ONH : OrderedNormalizedHierarchy D) :
-    (buildEvalAux ONH).cost ≤ 1105 * (ONH.K + 1) := by
+    (buildEvalAux ONH).cost ≤ 1105 * treeQueryOverhead * (ONH.K + 1) := by
   unfold buildEvalAux
-  simp only [Comp.bind_cost', Comp.pure_cost, add_zero]
+  simp only [Comp.bind_cost', evalAuxBindWith_cost, Comp.pure_cost, add_zero]
   have c1 := buildTreeQueries_cost_le ONH.forest
   have c2 := (buildChildTablesAll_spec ONH).2.2.2
-  omega
+  have overhead : 2 ≤ treeQueryOverhead := by norm_num [treeQueryOverhead]
+  nlinarith [Nat.mul_le_mul_right (ONH.K+1) overhead]
 
 /-- Step backward from `cur` by `nu_C` using `SignedReal` until `cur.val ≤ D0`. -/
 noncomputable def stepOriginBack (D0 nu_C : ℝ) : ℕ → Comp.SignedReal → Comp ℝ
@@ -622,7 +644,7 @@ noncomputable def splitRunAt {phys : Multigraph} {D : StateGraph phys}
   let lx := ONH.leaf xMin
   let dTarget := ONH.forest.depth X + 1
   if hdep : dTarget ≤ ONH.forest.depth lx then
-    Comp.bind (queryLA aux.hIdx.laIdx lx dTarget hdep) fun ci =>
+    Comp.bind (aux.hIdx.queryLA lx dTarget hdep) fun ci =>
     Comp.bind (Comp.emit .arrayRead (aux.childIdx ci)) fun t =>
     Comp.bind (Comp.emit .arrayRead (ONH.leafLo ci)) fun loI =>
     Comp.bind (Comp.emit .arrayRead (ONH.leafHi ci)) fun hiI =>

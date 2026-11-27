@@ -33,8 +33,8 @@ private noncomputable def nameRoutesPost (G : PivotGraph) (bestEdge : Fin G.M �
     LVComp.ofComp (
       Comp.bind dictComp fun _ =>
       Comp.emitN .arrayRead (2 * G.M)
-        { P := certP G
-          P_ge_one := certP_ge_one G
+        { pCeil := 2 ^ certPExp G
+          P_ge_one := by simpa only [Nat.cast_pow, Nat.cast_ofNat, certP] using certP_ge_one G
           dict := dict
           dict_sorted := hdict.1
           certIdx := fun e =>
@@ -42,7 +42,7 @@ private noncomputable def nameRoutesPost (G : PivotGraph) (bestEdge : Fin G.M �
             ⟨oldToDict ⟨loopOut.1 (bestEdge e), h1⟩, (hvalid e).choose_spec.choose⟩
           mem_range := fun e => (hvalid e).choose_spec.choose_spec.1
           le_weight := fun e => (hvalid e).choose_spec.choose_spec.2.1
-          exists_walk := fun e => (hvalid e).choose_spec.choose_spec.2.2 })
+          exists_walk := fun e => by simpa only [Nat.cast_pow, Nat.cast_ofNat, certP] using (hvalid e).choose_spec.choose_spec.2.2 })
   else
     let drComp := buildDictionary ((List.finRange G.M).map G.a)
     let dr := drComp.val
@@ -50,8 +50,8 @@ private noncomputable def nameRoutesPost (G : PivotGraph) (bestEdge : Fin G.M �
     LVComp.ofComp (
       Comp.bind drComp fun _ =>
         Comp.pure
-          { P := certP G
-            P_ge_one := certP_ge_one G
+          { pCeil := 2 ^ certPExp G
+            P_ge_one := by simpa only [Nat.cast_pow, Nat.cast_ofNat, certP] using certP_ge_one G
             dict := dr.1
             dict_sorted := hdr.1
             certIdx := fun e =>
@@ -74,17 +74,22 @@ private noncomputable def nameRoutesPost (G : PivotGraph) (bestEdge : Fin G.M �
               dsimp only; rw [hget, hga]
               refine ⟨.cons e (Or.inl ⟨rfl, rfl⟩) (.nil _), ?_⟩
               simp only [PivotGraph.Walk.len, add_zero]
-              have hP1 := certP_ge_one G; have ha := G.a_pos e; nlinarith })
+              have hP1 := certP_ge_one G; have ha := G.a_pos e
+              simp only [Nat.cast_pow, Nat.cast_ofNat]
+              unfold certP at hP1
+              nlinarith })
 
-/-- **Algorithm 4 (`nameRoutes`)**:
+/-- Reference formulation of **Algorithm 4 (`nameRoutes`)**.
+The default shortest-path implementation uses `nameConstructedRoutes` through
+the retained-graph routing adapter.
 Given a pivot-routing instance `G : PivotGraph`, computes a certified `RouteCertificate G`
 with common stretch factor `P = certP G = 2 ^ ⌈log₂(8 * 256 * g(t) * u^2)⌉` and dictionary
 size `O(t * log^2(t + 2))` in expected `O(M + t * log^4(t + 2))` operations. -/
 noncomputable def nameRoutes (G : PivotGraph) : LVComp (RouteCertificate G) :=
   if hM : G.M = 0 then
     LVComp.ofComp (Comp.pure
-      { P := certP G
-        P_ge_one := certP_ge_one G
+      { pCeil := 2 ^ certPExp G
+        P_ge_one := by simpa only [Nat.cast_pow, Nat.cast_ofNat, certP] using certP_ge_one G
         dict := []
         dict_sorted := List.Pairwise.nil
         certIdx := fun e => absurd e.isLt (by omega)
@@ -138,7 +143,11 @@ that terminates almost surely and:
    with `cert.P = certP G`, dictionary size `cert.dict.length ≤ 3500 * G.t * (uParam G.t)^2`,
    and `cert.P ≤ 16 * 256 * (4 * uParam G.t + 3) * (uParam G.t)^2`.
 2. **Expected cost**:
-   `expectedCost (nameRoutes G) ≤ 100000000 * (G.M + G.t * (uParam G.t)^4)`. -/
+   `expectedCost (nameRoutes G) ≤ (100000000 * (treeQueryOverhead : ENNReal)) * (G.M + G.t * (uParam G.t)^4)`. -/
+private theorem routeQueryOverhead_ge (x : ENNReal) : x ≤ (treeQueryOverhead : ENNReal) * x := by
+  have hk : (1 : ENNReal) ≤ (treeQueryOverhead : ENNReal) := by exact_mod_cast treeQueryOverhead_pos
+  simpa only [one_mul] using mul_le_mul_of_nonneg_right hk zero_le
+
 theorem nameRoutes_spec (G : PivotGraph) :
     let p := nameRoutes G
     LVComp.AlwaysCorrect p (fun cert =>
@@ -146,12 +155,12 @@ theorem nameRoutes_spec (G : PivotGraph) :
       cert.dict.length ≤ 3500 * G.t * (uParam G.t) ^ 2 ∧
       cert.P ≤ 16 * 256 * (4 * (uParam G.t : ℝ) + 3) * (uParam G.t : ℝ) ^ 2) ∧
     LVComp.expectedCost p ≤
-      100000000 * ((G.M : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by
+      (100000000 * (treeQueryOverhead : ENNReal)) * ((G.M : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by
   dsimp only
   by_cases hM : G.M = 0
   · unfold nameRoutes
     rw [dif_pos hM]
-    refine ⟨LVComp.ofComp_alwaysCorrect _ _ ⟨rfl, by simp, certP_le_bound G⟩, ?_⟩
+    refine ⟨LVComp.ofComp_alwaysCorrect _ _ ⟨by simp only [Comp.pure_val,RouteCertificate.P,Nat.cast_pow,Nat.cast_ofNat,certP], by simp, by simpa only [Comp.pure_val,RouteCertificate.P,Nat.cast_pow,Nat.cast_ofNat,certP] using certP_le_bound G⟩, ?_⟩
     rw [LVComp.ofComp_expectedCost]; simp
   · have hM_pos : 0 < G.M := Nat.pos_of_ne_zero hM
     set dedupComp := dedupPivotEdges G
@@ -198,34 +207,35 @@ theorem nameRoutes_spec (G : PivotGraph) :
       rw [dif_pos hvalid]
       refine LVComp.ofComp_alwaysCorrect _ _ ?_
       simp only [Comp.bind_val', Comp.emitN_val]
-      refine ⟨trivial, ?_, certP_le_bound G⟩
+      refine ⟨by simp only [Comp.pure_val,RouteCertificate.P,Nat.cast_pow,Nat.cast_ofNat,certP], ?_, by simpa only [Comp.pure_val,RouteCertificate.P,Nat.cast_pow,Nat.cast_ofNat,certP] using certP_le_bound G⟩
       exact (buildDictionary_spec loopOut.2).2.1.trans (hlo.1.trans hrec_bound)
     · -- Expected cost
       unfold nameRoutes
       rw [dif_neg hM]
       have hc_dedup : LVComp.expectedCost (LVComp.ofComp dedupComp) ≤
-          18 * (G.M : ENNReal) + 14 * (G.t : ENNReal) := by
+          (18 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (14 * (treeQueryOverhead : ENNReal)) * (G.t : ENNReal) := by
         rw [LVComp.ofComp_expectedCost]
-        exact_mod_cast hdedup.2.2.2.2
+        apply le_trans (show _ ≤ 18 * (G.M : ENNReal) + 14 * (G.t : ENNReal) by exact_mod_cast hdedup.2.2.2.2)
+        convert routeQueryOverhead_ge (18 * (G.M : ENNReal) + 14 * (G.t : ENNReal)) using 1 <;> ring
       have hc_loop : LVComp.expectedCost (certLoopAux G reps.length reps hdedup.1) ≤
-          28000010 * (G.M : ENNReal) + 28010000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by
+          (28000010 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (28010000 * (treeQueryOverhead : ENNReal)) * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by
         have h1 : (reps.length : ENNReal) ≤ (G.M : ENNReal) := by exact_mod_cast hdedup.2.1
         have h2 : ((Nat.log 2 reps.length + 1 : ℕ) : ENNReal) ≤ 2 * (uParam G.t : ENNReal) := by
           exact_mod_cast hlog_reps
         calc LVComp.expectedCost (certLoopAux G reps.length reps hdedup.1)
-            ≤ 28000010 * (reps.length : ENNReal) +
-                14005000 * (((Nat.log 2 reps.length + 1 : ℕ) : ENNReal) *
+            ≤ (28000010 * (treeQueryOverhead : ENNReal)) * (reps.length : ENNReal) +
+                (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 reps.length + 1 : ℕ) : ENNReal) *
                   (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := hloop.2
-          _ ≤ 28000010 * (G.M : ENNReal) +
-                14005000 * ((2 * (uParam G.t : ENNReal)) *
+          _ ≤ (28000010 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) +
+                (14005000 * (treeQueryOverhead : ENNReal)) * ((2 * (uParam G.t : ENNReal)) *
                   (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) :=
               add_le_add (mul_le_mul_of_nonneg_left h1 zero_le)
                 (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right
                   (mul_le_mul_of_nonneg_right h2 zero_le) zero_le) zero_le)
-          _ = 28000010 * (G.M : ENNReal) + 28010000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by ring
+          _ = (28000010 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (28010000 * (treeQueryOverhead : ENNReal)) * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by ring
       have hc_post : ∀ loopOut, Ploop loopOut →
           LVComp.expectedCost (nameRoutesPost G dedupComp.val.2 loopOut) ≤
-          2 * (G.M : ENNReal) + 200000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by
+          (2 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (200000 * (treeQueryOverhead : ENNReal)) * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := by
         intro loopOut hlo
         unfold nameRoutesPost
         have hvalid := nameRoutes_hvalid_of_loopOut G loopOut hlo.2
@@ -267,10 +277,11 @@ theorem nameRoutes_spec (G : PivotGraph) :
           have h3 : G.t * (uParam G.t) ^ 3 ≤ G.t * (uParam G.t) ^ 4 :=
             Nat.mul_le_mul_left G.t (Nat.pow_le_pow_right (by omega) (by norm_num))
           omega
-        exact_mod_cast hnat
+        apply le_trans (show _ ≤ 2 * (G.M : ENNReal) + 200000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) by exact_mod_cast hnat)
+        convert routeQueryOverhead_ge (2 * (G.M : ENNReal) + 200000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4)) using 1 <;> ring
       refine LVComp.seq_expectedCost_le _ _ (fun _ => True)
-        (18 * (G.M : ENNReal) + 14 * (G.t : ENNReal))
-        (28000012 * (G.M : ENNReal) + 28210000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4))
+        ((18 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (14 * (treeQueryOverhead : ENNReal)) * (G.t : ENNReal))
+        ((28000012 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (28210000 * (treeQueryOverhead : ENNReal)) * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4))
         (fun _ _ => trivial) hc_dedup (fun _ _ =>
           LVComp.seq_expectedCost_le _ _ Ploop _ _ hloop.1 hc_loop hc_post |>.trans (by ring_nf; exact le_rfl))
         |>.trans ?_
@@ -282,21 +293,21 @@ theorem nameRoutes_spec (G : PivotGraph) :
           _ ≤ (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4 := mul_le_mul_of_nonneg_left h1 zero_le
       set A := (G.M : ENNReal)
       set B := (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4
-      calc (18 * A + 14 * (G.t : ENNReal)) + (28000012 * A + 28210000 * B)
-          ≤ (18 * A + 14 * B) + (28000012 * A + 28210000 * B) :=
+      calc ((18 * (treeQueryOverhead : ENNReal)) * A + (14 * (treeQueryOverhead : ENNReal)) * (G.t : ENNReal)) + ((28000012 * (treeQueryOverhead : ENNReal)) * A + (28210000 * (treeQueryOverhead : ENNReal)) * B)
+          ≤ ((18 * (treeQueryOverhead : ENNReal)) * A + (14 * (treeQueryOverhead : ENNReal)) * B) + ((28000012 * (treeQueryOverhead : ENNReal)) * A + (28210000 * (treeQueryOverhead : ENNReal)) * B) :=
             add_le_add (add_le_add le_rfl (mul_le_mul_of_nonneg_left ht_le zero_le)) le_rfl
-        _ = 28000030 * A + 28210014 * B := by ring
-        _ ≤ 100000000 * A + 100000000 * B :=
-            add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-              (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-        _ = 100000000 * (A + B) := by ring
+        _ = (28000030 * (treeQueryOverhead : ENNReal)) * A + (28210014 * (treeQueryOverhead : ENNReal)) * B := by ring
+        _ ≤ (100000000 * (treeQueryOverhead : ENNReal)) * A + (100000000 * (treeQueryOverhead : ENNReal)) * B :=
+            add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+              (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+        _ = (100000000 * (treeQueryOverhead : ENNReal)) * (A + B) := by ring
 
 /-- **Linear-time Corollary of Lemma 6.8 (`lem:names`)**:
 Whenever the pivot count satisfies `G.t ≤ 2 * (1 + N / (L N)^64)` in the nontrivial regime
-`(L N)^64 < N`, `nameRoutes G` runs in `O(G.M + N)` expected operations (`≤ 400000000 * (G.M + N)`). -/
+`(L N)^64 < N`, `nameRoutes G` runs in `O(G.M + N)` expected operations (`≤ (400000000 * (treeQueryOverhead : ENNReal)) * (G.M + N)`). -/
 theorem nameRoutes_expectedCost_linear (G : PivotGraph) (N : ℕ)
     (hN : (L N) ^ 64 < N) (ht : G.t ≤ 2 * (1 + N / (L N) ^ 64)) :
-    LVComp.expectedCost (nameRoutes G) ≤ 400000000 * ((G.M : ENNReal) + (N : ENNReal)) := by
+    LVComp.expectedCost (nameRoutes G) ≤ (400000000 * (treeQueryOverhead : ENNReal)) * ((G.M : ENNReal) + (N : ENNReal)) := by
   have hspec := (nameRoutes_spec G).2
   have hLpos : 1 ≤ L N := L_ge_one N
   have ht_le_N : G.t ≤ 4 * N := by
@@ -348,12 +359,27 @@ theorem nameRoutes_expectedCost_linear (G : PivotGraph) (N : ℕ)
   have hpoly_enn : (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4 ≤ 4 * (N : ENNReal) := by
     exact_mod_cast hpoly
   calc LVComp.expectedCost (nameRoutes G)
-      ≤ 100000000 * ((G.M : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := hspec
-    _ ≤ 100000000 * ((G.M : ENNReal) + 4 * (N : ENNReal)) :=
+      ≤ (100000000 * (treeQueryOverhead : ENNReal)) * ((G.M : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 4) := hspec
+    _ ≤ (100000000 * (treeQueryOverhead : ENNReal)) * ((G.M : ENNReal) + 4 * (N : ENNReal)) :=
         mul_le_mul_of_nonneg_left (add_le_add le_rfl hpoly_enn) zero_le
-    _ = 100000000 * (G.M : ENNReal) + 400000000 * (N : ENNReal) := by ring
-    _ ≤ 400000000 * (G.M : ENNReal) + 400000000 * (N : ENNReal) :=
-        add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le) le_rfl
-    _ = 400000000 * ((G.M : ENNReal) + (N : ENNReal)) := by ring
+    _ = (100000000 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (400000000 * (treeQueryOverhead : ENNReal)) * (N : ENNReal) := by ring
+    _ ≤ (400000000 * (treeQueryOverhead : ENNReal)) * (G.M : ENNReal) + (400000000 * (treeQueryOverhead : ENNReal)) * (N : ENNReal) :=
+        add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le) le_rfl
+    _ = (400000000 * (treeQueryOverhead : ENNReal)) * ((G.M : ENNReal) + (N : ENNReal)) := by ring
+
+theorem finalRoutingAssignment_spec (G : PivotGraph)
+    (loopOut : (Fin G.M → ℕ) × List ℝ)
+    (hloop : ∀ e ∈ (dedupPivotEdges G).val.1, ∃ hlt : loopOut.1 e < loopOut.2.length,
+      let lam := loopOut.2[loopOut.1 e]'hlt
+      lam ∈ Set.range G.a ∧ lam ≤ G.a e ∧ ∃ p : G.Walk (G.u e) (G.v e), p.len ≤ certP G * lam) :
+    let bestEdge := (dedupPivotEdges G).val.2
+    let dict := (buildDictionary loopOut.2).val.1
+    let oldToDict := (buildDictionary loopOut.2).val.2
+    ∀ e : Fin G.M,
+      ∃ (hlt1 : loopOut.1 (bestEdge e) < loopOut.2.length)
+        (hlt2 : oldToDict ⟨loopOut.1 (bestEdge e), hlt1⟩ < dict.length),
+        let lam := dict[oldToDict ⟨loopOut.1 (bestEdge e), hlt1⟩]'hlt2
+        lam ∈ Set.range G.a ∧ lam ≤ G.a e ∧ ∃ p : G.Walk (G.u e) (G.v e), p.len ≤ certP G * lam :=
+  nameRoutes_hvalid_of_loopOut G loopOut hloop
 
 end SSSP.Routing

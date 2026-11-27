@@ -1,5 +1,5 @@
 import SSSP.Outer.OuterPrunedGraph
-import SSSP.Local.LocalHierarchy
+import SSSP.Local.LocalLaminar
 
 /-!
 # Augmented Outer State Graph, Geodesic Lift, and Block Quotient DAG (Section 8.1: Lemmas 8.1–8.2)

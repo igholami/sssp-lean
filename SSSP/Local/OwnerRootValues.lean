@@ -168,7 +168,7 @@ theorem computeOwnerRootValues_cost (G : Multigraph)
     (parent : Fin G.n → Option (Fin G.n)) (es : List (Fin G.m))
     (rank : Fin G.n → ℕ) (hrank : ∀ v p, parent v = some p → rank p < rank v)
     (hlen : es.length ≤ G.n) :
-    (computeOwnerRootValues G parent es rank hrank).cost ≤ 44 * G.n + 2 := by
+    (computeOwnerRootValues G parent es rank hrank).cost ≤ 46 * G.n + 2 := by
   let weights := (scanTreeEdgeWeights G parent es).val
   let ordering := buildParentOrder parent rank hrank
   have hw := scanTreeEdgeWeights_cost G parent es
@@ -223,7 +223,7 @@ noncomputable def buildOwnerRadiusData {G : PosGraph} {T : SpanningTree G.toMult
 
 theorem buildOwnerRadiusData_cost {G : PosGraph} {T : SpanningTree G.toMultigraph} {b : ℕ}
     (A : OwnerAssignmentData G T b) :
-    (buildOwnerRadiusData A).cost ≤ 44 * G.n + 2 := by
+    (buildOwnerRadiusData A).cost ≤ 46 * G.n + 2 := by
   have hcard : A.retained.toFinset.card ≤ T.edges.card := by
     rw [A.retained_spec]
     exact Finset.card_le_card Finset.sdiff_subset

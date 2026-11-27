@@ -15,6 +15,8 @@ noncomputable def ownerDecompFromTables (G : PosGraph) (T : SpanningTree G.toMul
     (hr : ∀ v, r v = b_T T v (owners v)) : OwnerDecomp G T b :=
   let base := mkOwnerDecomp G T b hb
   { hb := hb
+    blockSizeWord := b
+    blockSizeWord_eq := rfl
     A := actualA
     A_nonempty := by simpa only [base,mkOwnerDecomp,hA] using base.A_nonempty
     A_card_le := by simpa only [base,mkOwnerDecomp,hA] using base.A_card_le

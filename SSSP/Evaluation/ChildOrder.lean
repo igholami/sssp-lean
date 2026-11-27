@@ -32,6 +32,8 @@ Given a `NormalizedHierarchy D` on `N` states and `M` arcs:
 -/
 
 set_option autoImplicit false
+set_option maxRecDepth 4096
+set_option backward.isDefEq.respectTransparency false
 
 namespace SSSP.Evaluation
 
@@ -54,7 +56,7 @@ private theorem buildForestChildren_spec {k : ℕ} (F : RootedForest k) :
     (∀ p, (ch p).Nodup) ∧
     (∀ p u, u ∈ ch p ↔ F.parent u = some p) ∧
     (∑ p : Fin k, (ch p).length) ≤ k ∧
-    (buildForestChildren F).cost ≤ 2 * k := by
+    (buildForestChildren F).cost ≤ 7 * k + 1 := by
   let step : (Fin k → List (Fin k)) → Fin k → Comp (Fin k → List (Fin k)) :=
     fun ch u =>
       match F.parent u with
@@ -71,11 +73,12 @@ private theorem buildForestChildren_spec {k : ℕ} (F : RootedForest k) :
     induction ls with
     | nil =>
       intro ch0 _ hnd hmem
-      exact ⟨hnd, fun p u => by simp [Comp.foldlM]⟩
+      rw [Fold.nil_val]
+      exact ⟨hnd, fun p u => by simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]⟩
     | cons x rest ih =>
       intro ch0 hnd_ls hnd0 hmem0
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd_ls
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       cases hp : F.parent x with
       | none =>
         have hstep : (step ch0 x).val = ch0 := by simp [step, hp]
@@ -158,7 +161,7 @@ private theorem buildForestChildren_spec {k : ℕ} (F : RootedForest k) :
     rw [← Finset.card_biUnion hpair]
     calc _ ≤ (Finset.univ : Finset (Fin k)).card := Finset.card_le_univ _
       _ = k := by simp
-  have hcost : (buildForestChildren F).cost ≤ 2 * k := by
+  have hcost : (buildForestChildren F).cost ≤ 7 * k + 1 := by
     have h := Comp.foldlM_cost_le step 2
       (fun ch u => by dsimp only [step]; cases F.parent u <;> simp)
       (fun _ => []) (List.finRange k)
@@ -195,7 +198,7 @@ private def forestDfsOrder {k : ℕ} (roots : List (Fin k)) (ch : Fin k → List
 private theorem forestDfsAcc_spec {k : ℕ} (ch : Fin k → List (Fin k)) :
     ∀ (rem : ℕ) (u : Fin k) (acc : List (Fin k)),
       (forestDfsAcc ch rem u acc).val = (forestSubtreeOrder ch rem u).reverse ++ acc ∧
-      (forestDfsAcc ch rem u acc).cost = (forestSubtreeOrder ch rem u).length := by
+      (forestDfsAcc ch rem u acc).cost + 5 ≤ 7 * (forestSubtreeOrder ch rem u).length := by
   intro rem
   induction rem with
   | zero =>
@@ -206,19 +209,19 @@ private theorem forestDfsAcc_spec {k : ℕ} (ch : Fin k → List (Fin k)) :
     have hfold : ∀ (cs : List (Fin k)) (a : List (Fin k)),
         (Comp.foldlM (fun acc' c => forestDfsAcc ch rem c acc') a cs).val =
           (cs.flatMap (forestSubtreeOrder ch rem)).reverse ++ a ∧
-        (Comp.foldlM (fun acc' c => forestDfsAcc ch rem c acc') a cs).cost =
-          (cs.flatMap (forestSubtreeOrder ch rem)).length := by
+        (Comp.foldlM (fun acc' c => forestDfsAcc ch rem c acc') a cs).cost ≤
+          7 * (cs.flatMap (forestSubtreeOrder ch rem)).length + 1 := by
       intro cs
       induction cs with
-      | nil => intro a; simp [Comp.foldlM]
+      | nil => intro a; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
       | cons c rest ihc =>
         intro a
-        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.flatMap_cons,
+        simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.flatMap_cons,
           List.reverse_append, List.length_append]
         have h1 := ih c a
         have h2 := ihc (forestDfsAcc ch rem c a).val
         rw [h1.1] at h2
-        rw [h1.1, h1.2]
+        rw [h1.1]
         exact ⟨by rw [h2.1, List.append_assoc], by omega⟩
     simp only [forestDfsAcc, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost,
       forestSubtreeOrder, List.reverse_cons, List.length_cons]
@@ -227,28 +230,28 @@ private theorem forestDfsAcc_spec {k : ℕ} (ch : Fin k → List (Fin k)) :
 
 private theorem forestDfsOrder_spec {k : ℕ} (roots : List (Fin k)) (ch : Fin k → List (Fin k)) :
     (forestDfsOrder roots ch).val = forestFullOrder roots ch ∧
-    (forestDfsOrder roots ch).cost = 2 * (forestFullOrder roots ch).length := by
+    (forestDfsOrder roots ch).cost ≤ 8 * (forestFullOrder roots ch).length + 1 := by
   have hfold : ∀ (rs : List (Fin k)) (a : List (Fin k)),
       (Comp.foldlM (fun acc r => forestDfsAcc ch k r acc) a rs).val =
         (rs.flatMap (forestSubtreeOrder ch k)).reverse ++ a ∧
-      (Comp.foldlM (fun acc r => forestDfsAcc ch k r acc) a rs).cost =
-        (rs.flatMap (forestSubtreeOrder ch k)).length := by
+      (Comp.foldlM (fun acc r => forestDfsAcc ch k r acc) a rs).cost ≤
+        7 * (rs.flatMap (forestSubtreeOrder ch k)).length + 1 := by
     intro rs
     induction rs with
-    | nil => intro a; simp [Comp.foldlM]
+    | nil => intro a; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
     | cons r rest ihr =>
       intro a
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.flatMap_cons,
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.flatMap_cons,
         List.reverse_append, List.length_append]
       have h1 := forestDfsAcc_spec ch k r a
       have h2 := ihr (forestDfsAcc ch k r a).val
       rw [h1.1] at h2
-      rw [h1.1, h1.2]
+      rw [h1.1]
       exact ⟨by rw [h2.1, List.append_assoc], by omega⟩
   have hf := hfold roots []
   simp only [forestDfsOrder, Comp.bind_val', Comp.bind_cost', reverseComp, Comp.emitN_val,
     Comp.emitN_cost, forestFullOrder]
-  rw [hf.1, hf.2, List.append_nil, List.reverse_reverse, List.length_reverse]
+  rw [hf.1, List.append_nil, List.reverse_reverse, List.length_reverse]
   exact ⟨rfl, by omega⟩
 
 private theorem forestSubtreeOrder_mem {k : ℕ} (F : RootedForest k) (ch : Fin k → List (Fin k))
@@ -579,7 +582,7 @@ private theorem computeFRootDist_spec {phys : Multigraph} {D : StateGraph phys}
     (hperm : fOrder.Perm (List.finRange D.N))
     (hpar : ∀ x p, NH.F.parent x = some p → fOrder.idxOf p < fOrder.idxOf x) :
     (computeFRootDist NH fOrder).val = fRootDistSpec NH ∧
-    (computeFRootDist NH fOrder).cost ≤ 3 * D.N := by
+    (computeFRootDist NH fOrder).cost ≤ 8 * D.N + 1 := by
   have hnd : fOrder.Nodup := hperm.nodup_iff.mpr (List.nodup_finRange D.N)
   have hpar_list : ∀ (ls : List (Fin D.N)), ls.Nodup →
       (∀ x p, x ∈ ls → NH.F.parent x = some p → p ∈ ls → ls.idxOf p < ls.idxOf x) →
@@ -594,11 +597,11 @@ private theorem computeFRootDist_spec {phys : Multigraph} {D : StateGraph phys}
               Comp.emitN .arrayWrite 2 (Function.update d x v)) dist ls).val z = fRootDistSpec NH z := by
     intro ls
     induction ls with
-    | nil => intro _ _ dist h z; exact h z (by simp)
+    | nil => intro _ _ dist h z; rw [Fold.nil_val]; exact h z (by simp)
     | cons x rest ih =>
       intro hnd' hord' dist hnot z
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd'
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       apply ih hrest_nd
       · intro a p ha hp hpr
         have hlt := hord' a p (List.mem_cons_of_mem _ ha) hp (List.mem_cons_of_mem _ hpr)
@@ -631,7 +634,7 @@ private theorem computeFRootDist_spec {phys : Multigraph} {D : StateGraph phys}
     funext z
     exact hpar_list fOrder hnd (fun x p _ hp _ => hpar x p hp) (fun _ => 0)
       (fun y hy => absurd (hperm.mem_iff.mpr (List.mem_finRange y)) hy) z
-  have hcost : (computeFRootDist NH fOrder).cost ≤ 3 * D.N := by
+  have hcost : (computeFRootDist NH fOrder).cost ≤ 8 * D.N + 1 := by
     have h := Comp.foldlM_cost_le
       (fun (d : Fin D.N → ℝ) (x : Fin D.N) =>
         match NH.F.parent x with
@@ -666,17 +669,18 @@ private theorem fDistComp_spec {phys : Multigraph} {D : StateGraph phys}
     {NH : NormalizedHierarchy D} (fIdx : TreeQueryIndex NH.F)
     (x y : Fin D.N) :
     (fDistComp fIdx (fRootDistSpec NH) x y).val = fDist NH x y ∧
-    (fDistComp fIdx (fRootDistSpec NH) x y).cost ≤ 22 := by
+    (fDistComp fIdx (fRootDistSpec NH) x y).cost ≤ 22 * treeQueryOverhead := by
+  have hκpos := treeQueryOverhead_pos
   unfold fDistComp fDist
   simp only [Comp.bind_val', Comp.bind_cost', fIdx.queryLCA_val]
   have hq := fIdx.queryLCA_cost_le x y
   cases NH.F.lca x y with
-  | none => simp; omega
+  | none => simp; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
   | some w =>
     have hs := Comp.signedAdd_val (fRootDistSpec NH x, fRootDistSpec NH w) (fRootDistSpec NH y, fRootDistSpec NH w)
     simp only [Comp.SignedReal.val] at hs
     simp only [Comp.bind_val', Comp.bind_cost', Comp.pure_val, Comp.pure_cost, Comp.signedAdd_cost]
-    exact ⟨hs, by omega⟩
+    exact ⟨hs, by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])⟩
 
 private theorem fRootDistSpec_sub_eq {phys : Multigraph} {D : StateGraph phys}
     (NH : NormalizedHierarchy D) {w x : Fin D.N} (hwx : NH.F.IsAncestor w x) :
@@ -1287,7 +1291,8 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
       NH.forest.IsAncestor c2 (NH.leaf (D.dst e)) →
       D.len e < NH.nu X →
       ∃ a ∈ ls, a.X = X ∧ a.c1 = c1 ∧ a.c2 = c2 ∧ a.e = e) ∧
-    (classifyLightArcs NH hIdx).cost ≤ 55 * D.M := by
+    (classifyLightArcs NH hIdx).cost ≤ (55 * treeQueryOverhead + 5) * D.M + 1 := by
+  have hκpos := treeQueryOverhead_pos
   let step : List (LightArcRec NH.K D.M) → Fin D.M → Comp (List (LightArcRec NH.K D.M)) :=
     fun acc e =>
       Comp.bind (hIdx.queryLCA (NH.leaf (D.src e)) (NH.leaf (D.dst e))) fun ow =>
@@ -1307,21 +1312,21 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
                   else Comp.pure acc
                 else Comp.pure acc
             else Comp.pure acc
-  have hstep_cost : ∀ acc e, (step acc e).cost ≤ 55 := by
+  have hstep_cost : ∀ acc e, (step acc e).cost ≤ 55 * treeQueryOverhead := by
     intro acc e
     dsimp only [step]
     simp only [Comp.bind_cost', Comp.pure_cost]
     have hq := hIdx.queryLCA_cost_le (NH.leaf (D.src e)) (NH.leaf (D.dst e))
     cases (hIdx.queryLCA (NH.leaf (D.src e)) (NH.leaf (D.dst e))).val with
-    | none => simp; omega
+    | none => simp; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     | some X =>
       simp only [Comp.bind_cost', Comp.emit_cost, Comp.emit_val]
       cases hI : NH.isInternal X with
-      | false => simp only [Bool.false_eq_true, ↓reduceDIte, Comp.pure_cost]; omega
+      | false => simp only [Bool.false_eq_true, ↓reduceDIte, Comp.pure_cost]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
       | true =>
         simp only [↓reduceDIte, Comp.bind_cost', Comp.realLt_cost]
         cases hlt : (Comp.realLt (D.len e) (NH.nu X)).val with
-        | false => simp only [Bool.false_eq_true, ↓reduceIte, Comp.pure_cost]; omega
+        | false => simp only [Bool.false_eq_true, ↓reduceIte, Comp.pure_cost]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
         | true =>
           simp only [↓reduceIte]
           by_cases h1 : NH.forest.depth X + 1 ≤ NH.forest.depth (NH.leaf (D.src e))
@@ -1330,9 +1335,9 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
             · simp only [h2, ↓reduceDIte, Comp.bind_cost', Comp.emit_cost]
               have q1 := hIdx.queryLA_cost_le (NH.leaf (D.src e)) (NH.forest.depth X + 1) h1
               have q2 := hIdx.queryLA_cost_le (NH.leaf (D.dst e)) (NH.forest.depth X + 1) h2
-              omega
-            · simp only [h2, ↓reduceDIte, Comp.pure_cost]; omega
-          · simp only [h1, ↓reduceDIte, Comp.pure_cost]; omega
+              first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+            · simp only [h2, ↓reduceDIte, Comp.pure_cost]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+          · simp only [h1, ↓reduceDIte, Comp.pure_cost]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
   have hstep_spec : ∀ acc e,
       ((step acc e).val = acc ∧
         ∀ X c1 c2, NH.isInternal X = true → NH.forest.parent c1 = some X →
@@ -1365,14 +1370,14 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
       have hle := NH.forest.lca_greatest_depth hw X hX1 hX2
       have hd_eq : NH.forest.depth w = NH.forest.depth X := by
         by_contra hne_d
-        have hgt : NH.forest.depth X + 1 ≤ NH.forest.depth w := by omega
+        have hgt : NH.forest.depth X + 1 ≤ NH.forest.depth w := by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
         have hd1 := NH.forest.depth_parent c1 X hp1
         have hd2 := NH.forest.depth_parent c2 X hp2
-        have ha_c1 : NH.forest.IsAncestor c1 w := ⟨by omega, by
-          rw [← hw1.2, NH.forest.ancestorAt_ancestorAt (by omega) hw1.1, ha1.2]⟩
-        have ha_c2 : NH.forest.IsAncestor c2 w := ⟨by omega, by
-          rw [← hw2.2, NH.forest.ancestorAt_ancestorAt (by omega) hw2.1, ha2.2]⟩
-        exact hne (NH.forest.isAncestor_of_eq_depth ha_c1 ha_c2 (by omega))
+        have ha_c1 : NH.forest.IsAncestor c1 w := ⟨by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]), by
+          rw [← hw1.2, NH.forest.ancestorAt_ancestorAt (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hw1.1, ha1.2]⟩
+        have ha_c2 : NH.forest.IsAncestor c2 w := ⟨by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]), by
+          rw [← hw2.2, NH.forest.ancestorAt_ancestorAt (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hw2.1, ha2.2]⟩
+        exact hne (NH.forest.isAncestor_of_eq_depth ha_c1 ha_c2 (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])))
       have hwx : w = X := NH.forest.isAncestor_of_eq_depth hw1 hX1 hd_eq
       rw [hw, hwx]
     dsimp only [step]
@@ -1397,11 +1402,11 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
             rw [h, NH.leaf_not_internal] at hI; exact Bool.noConfusion hI
           have h1 : NH.forest.depth X + 1 ≤ NH.forest.depth (NH.leaf (D.src e)) := by
             rcases lt_or_eq_of_le hX1.1 with h | h
-            · omega
+            · first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
             · exfalso; apply hne1; have := hX1.2; rw [h, NH.forest.ancestorAt_depth] at this; exact this.symm
           have h2 : NH.forest.depth X + 1 ≤ NH.forest.depth (NH.leaf (D.dst e)) := by
             rcases lt_or_eq_of_le hX2.1 with h | h
-            · omega
+            · first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
             · exfalso; apply hne2; have := hX2.2; rw [h, NH.forest.ancestorAt_depth] at this; exact this.symm
           simp only [h1, h2, ↓reduceDIte, Comp.bind_val', hIdx.queryLA_val, Comp.emit_val]
           set c1 := NH.forest.ancestorAt (NH.leaf (D.src e)) (NH.forest.depth X + 1)
@@ -1412,24 +1417,24 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
           have hd2 : NH.forest.depth c2 = NH.forest.depth X + 1 := NH.forest.depth_ancestorAt h2
           have hp1 : NH.forest.parent c1 = some X := by
             cases hp : NH.forest.parent c1 with
-            | none => have := NH.forest.depth_root c1 hp; omega
+            | none => have := NH.forest.depth_root c1 hp; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
             | some p =>
               have hdp := NH.forest.depth_parent c1 p hp
               have hpeq := NH.forest.isAncestor_of_eq_depth
-                (NH.forest.isAncestor_trans (NH.forest.isAncestor_parent hp) ha1) hX1 (by omega)
+                (NH.forest.isAncestor_trans (NH.forest.isAncestor_parent hp) ha1) hX1 (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
               rw [hpeq]
           have hp2 : NH.forest.parent c2 = some X := by
             cases hp : NH.forest.parent c2 with
-            | none => have := NH.forest.depth_root c2 hp; omega
+            | none => have := NH.forest.depth_root c2 hp; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
             | some p =>
               have hdp := NH.forest.depth_parent c2 p hp
               have hpeq := NH.forest.isAncestor_of_eq_depth
-                (NH.forest.isAncestor_trans (NH.forest.isAncestor_parent hp) ha2) hX2 (by omega)
+                (NH.forest.isAncestor_trans (NH.forest.isAncestor_parent hp) ha2) hX2 (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
               rw [hpeq]
           have hcne : c1 ≠ c2 := by
             intro heq
             have hle := NH.forest.lca_greatest_depth hl c1 ha1 (heq ▸ ha2)
-            omega
+            first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
           right
           refine ⟨⟨X, c1, c2, e⟩, rfl, rfl, hI, hp1, hp2, hcne, ha1, ha2, hlt, ?_⟩
           intro X' c1' c2' hp1' hp2' hne' ha1' ha2'
@@ -1477,16 +1482,17 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
     induction es with
     | nil =>
       intro acc _ hnd _ hgood
-      exact ⟨by simp [Comp.foldlM], hnd, hgood, fun _ h => h, fun _ _ _ _ h => by cases h⟩
+      rw [Fold.nil_val]
+      exact ⟨by simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost], hnd, hgood, fun _ h => h, fun _ _ _ _ h => by cases h⟩
     | cons e rest ih =>
       intro acc hnd_es hnd_acc hdisj hgood
       obtain ⟨he_not, hrest_nd⟩ := List.nodup_cons.mp hnd_es
-      simp only [Comp.foldlM, Comp.bind_val', List.length_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', List.length_cons]
       rcases hstep_spec acc e with ⟨heq, hnone⟩ | ⟨a0, heq, hae, hI, hp1, hp2, hne, ha1, ha2, hlt, huniq⟩
       · rw [heq]
         have hrec := ih acc hrest_nd hnd_acc
           (fun a ha hmem => hdisj a ha (List.mem_cons_of_mem _ hmem)) hgood
-        refine ⟨by omega, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, ?_⟩
+        refine ⟨by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]), hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, ?_⟩
         intro X c1 c2 e' he' hI' hp1' hp2' hne' ha1' ha2' hlt'
         rcases List.mem_cons.mp he' with rfl | hr
         · exact absurd hlt' (hnone X c1 c2 hI' hp1' hp2' hne' ha1' ha2')
@@ -1511,7 +1517,7 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
           · rw [hae]; exact ⟨hI, hp1, hp2, hne, ha1, ha2, hlt⟩
           · exact hgood a hacc
         have hrec := ih (a0 :: acc) hrest_nd hnd1 hdisj1 hgood1
-        refine ⟨by have := hrec.1; simp at this; omega, hrec.2.1, hrec.2.2.1,
+        refine ⟨by have := hrec.1; simp at this; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]), hrec.2.1, hrec.2.2.1,
           fun a ha => hrec.2.2.2.1 a (List.mem_cons_of_mem _ ha), ?_⟩
         intro X c1 c2 e' he' hI' hp1' hp2' hne' ha1' ha2' hlt'
         rcases List.mem_cons.mp he' with rfl | hr
@@ -1520,8 +1526,8 @@ private theorem classifyLightArcs_spec {phys : Multigraph} {D : StateGraph phys}
         · exact hrec.2.2.2.2 X c1 c2 e' hr hI' hp1' hp2' hne' ha1' ha2' hlt'
   have hall := hfold (List.finRange D.M) [] (List.nodup_finRange D.M) List.nodup_nil
     (fun _ h => by cases h) (fun _ h => by cases h)
-  have hcost : (classifyLightArcs NH hIdx).cost ≤ 55 * D.M := by
-    have h := Comp.foldlM_cost_le step 55 hstep_cost [] (List.finRange D.M)
+  have hcost : (classifyLightArcs NH hIdx).cost ≤ (55 * treeQueryOverhead + 5) * D.M + 1 := by
+    have h := Comp.foldlM_cost_le step (55 * treeQueryOverhead) hstep_cost [] (List.finRange D.M)
     rw [List.length_finRange] at h; exact h
   refine ⟨by have := hall.1; simp only [List.length_nil, List.length_finRange, zero_add] at this; exact this,
     hall.2.1, hall.2.2.1, ?_, hcost⟩
@@ -1559,19 +1565,19 @@ private theorem computeProvRep_spec {phys : Multigraph} {D : StateGraph phys}
     let pr := (computeProvRep NH hN hCh hOrder.reverse).val
     (∀ u : Fin NH.K, NH.forest.IsAncestor u (NH.leaf (pr u))) ∧
     (∀ x : Fin D.N, pr (NH.leaf x) = x) ∧
-    (computeProvRep NH hN hCh hOrder.reverse).cost ≤ D.N + 2 * NH.K := by
+    (computeProvRep NH hN hCh hOrder.reverse).cost ≤ 6 * D.N + 7 * NH.K + 2 := by
   have hleaf_init : ∀ (xs : List (Fin D.N)) (m : Fin NH.K → Fin D.N),
       xs.Nodup →
       (∀ x ∈ xs, (Comp.foldlM (fun f y => Comp.emit .arrayWrite (Function.update f (NH.leaf y) y)) m xs).val (NH.leaf x) = x) ∧
       (∀ u, (∀ x ∈ xs, u ≠ NH.leaf x) → (Comp.foldlM (fun f y => Comp.emit .arrayWrite (Function.update f (NH.leaf y) y)) m xs).val u = m u) := by
     intro xs
     induction xs with
-    | nil => intro m _; exact ⟨(fun _ h => by cases h), fun _ _ => rfl⟩
+    | nil => intro m _; rw [Fold.nil_val]; exact ⟨(fun _ h => by cases h), fun _ _ => rfl⟩
     | cons x rest ih =>
       intro m hnd
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       have hrec := ih (Function.update m (NH.leaf x) x) hrest_nd
-      simp only [Comp.foldlM, Comp.bind_val', Comp.emit_val]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.emit_val]
       refine ⟨fun y hy => ?_, fun u hu => ?_⟩
       · rcases List.mem_cons.mp hy with rfl | hr
         · rw [hrec.2 (NH.leaf y) (fun z hz heq => hx_not (NH.leaf_inj heq ▸ hz)), Function.update_self]
@@ -1626,11 +1632,12 @@ private theorem computeProvRep_spec {phys : Multigraph} {D : StateGraph phys}
     induction ls with
     | nil =>
       intro m _ _ hml hma
+      rw [Fold.nil_val]
       exact ⟨fun u => hma u (by simp), hml⟩
     | cons u rest ih =>
       intro m hnd hord hml hma
       obtain ⟨hu_not, hrest_nd⟩ := List.nodup_cons.mp hnd
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       have hord_rest : ∀ a p, a ∈ rest → p ∈ rest → NH.forest.parent a = some p →
           rest.idxOf a < rest.idxOf p := by
         intro a p ha hp hpar'
@@ -1683,7 +1690,7 @@ private theorem computeProvRep_spec {phys : Multigraph} {D : StateGraph phys}
     (fun u hu => absurd (List.mem_reverse.mpr (hperm.mem_iff.mpr (List.mem_finRange u))) hu)
   have hc1 : (Comp.foldlM (fun (m : Fin NH.K → Fin D.N) (x : Fin D.N) =>
       Comp.emit .arrayWrite (Function.update m (NH.leaf x) x))
-      (fun _ => ⟨0, hN⟩) (List.finRange D.N)).cost ≤ D.N := by
+      (fun _ => ⟨0, hN⟩) (List.finRange D.N)).cost ≤ 6 * D.N + 1 := by
     have h := Comp.foldlM_cost_le
       (fun (m : Fin NH.K → Fin D.N) (x : Fin D.N) =>
         Comp.emit .arrayWrite (Function.update m (NH.leaf x) x))
@@ -1692,7 +1699,7 @@ private theorem computeProvRep_spec {phys : Multigraph} {D : StateGraph phys}
   have hc2 : (Comp.foldlM (fun (m : Fin NH.K → Fin D.N) (u : Fin NH.K) =>
       match hCh u with
       | [] => Comp.emit .arrayRead m
-      | c :: _ => Comp.emitN .arrayWrite 2 (Function.update m u (m c))) m0 hOrder.reverse).cost ≤ 2 * NH.K := by
+      | c :: _ => Comp.emitN .arrayWrite 2 (Function.update m u (m c))) m0 hOrder.reverse).cost ≤ 7 * NH.K + 1 := by
     have h := Comp.foldlM_cost_le
       (fun (m : Fin NH.K → Fin D.N) (u : Fin NH.K) =>
         match hCh u with
@@ -1709,7 +1716,7 @@ private theorem computeProvRep_spec {phys : Multigraph} {D : StateGraph phys}
     (Comp.foldlM (fun (m : Fin NH.K → Fin D.N) (u : Fin NH.K) =>
       match hCh u with
       | [] => Comp.emit .arrayRead m
-      | c :: _ => Comp.emitN .arrayWrite 2 (Function.update m u (m c))) m0 hOrder.reverse).cost ≤ D.N + 2 * NH.K
+      | c :: _ => Comp.emitN .arrayWrite 2 (Function.update m u (m c))) m0 hOrder.reverse).cost ≤ 6 * D.N + 7 * NH.K + 2
   omega
 
 /-- Bucket a list `xs` by key `bucket : α → Option (Fin k)` preserving list order
@@ -1728,7 +1735,7 @@ private def bucketByOption {α : Type} {k : ℕ} (bucket : α → Option (Fin k)
 private theorem bucketByOption_spec {α : Type} {k : ℕ} (bucket : α → Option (Fin k)) (xs : List α) :
     (∀ j : Fin k, (bucketByOption bucket xs).val j =
       xs.filter fun a => decide (bucket a = some j)) ∧
-    (bucketByOption bucket xs).cost ≤ 3 * xs.length := by
+    (bucketByOption bucket xs).cost ≤ 8 * xs.length + 1 := by
   have hfold : ∀ (ys : List α) (bkts : Fin k → List α) (j : Fin k),
       (Comp.foldlM
         (fun (b : Fin k → List α) (a : α) =>
@@ -1738,10 +1745,10 @@ private theorem bucketByOption_spec {α : Type} {k : ℕ} (bucket : α → Optio
       (ys.reverse.filter fun a => decide (bucket a = some j)) ++ bkts j := by
     intro ys
     induction ys with
-    | nil => intro bkts j; simp [Comp.foldlM]
+    | nil => intro bkts j; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
     | cons a rest ih =>
       intro bkts j
-      simp only [Comp.foldlM, Comp.bind_val', List.reverse_cons, List.filter_append,
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', List.reverse_cons, List.filter_append,
         List.filter_cons, List.filter_nil]
       cases hb : bucket a with
       | none =>
@@ -1783,7 +1790,7 @@ private theorem buildSortedChildren_spec {phys : Multigraph} {D : StateGraph phy
     (∀ X, (sc X).Nodup) ∧
     (∀ X c, c ∈ sc X ↔ NH.forest.parent c = some X) ∧
     (∀ X, (sc X).Pairwise (fun c1 c2 => (fPre (provRep c1)).val ≤ (fPre (provRep c2)).val)) ∧
-    (buildSortedChildren NH fPre provRep).cost ≤ 10 * NH.K + 7 * D.N := by
+    (buildSortedChildren NH fPre provRep).cost ≤ 15 * NH.K + 7 * D.N + 1 := by
   set sorted := (countingSort D.N (fun c : Fin NH.K => fPre (provRep c)) (List.finRange NH.K)).val
   have hperm : sorted.Perm (List.finRange NH.K) :=
     countingSort_perm D.N (fun c => fPre (provRep c)) (List.finRange NH.K)
@@ -1820,7 +1827,7 @@ private theorem buildSortedOutLight_spec {phys : Multigraph} {D : StateGraph phy
     (∀ c a, a ∈ ol c ↔ a ∈ lightArcs ∧ a.c1 = c) ∧
     (∀ c, (ol c).Pairwise (fun a1 a2 => (fPre (D.src a1.e)).val ≤ (fPre (D.src a2.e)).val)) ∧
     (∑ c : Fin NH.K, (ol c).length) = lightArcs.length ∧
-    (buildSortedOutLight NH fPre lightArcs).cost ≤ 10 * lightArcs.length + 7 * D.N := by
+    (buildSortedOutLight NH fPre lightArcs).cost ≤ 15 * lightArcs.length + 7 * D.N + 1 := by
   set sorted := (countingSort D.N (fun a : LightArcRec NH.K D.M => fPre (D.src a.e)) lightArcs).val
   have hperm := countingSort_perm D.N (fun a : LightArcRec NH.K D.M => fPre (D.src a.e)) lightArcs
   have hsort := countingSort_sorted D.N (fun a : LightArcRec NH.K D.M => fPre (D.src a.e)) lightArcs
@@ -2091,19 +2098,19 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
     (∀ c : Fin NH.K, res.1 c = cyclicStartSpec NH fPre (outLight c) (fPre (provRep c)).val) ∧
     (∀ a ∈ lightArcs, res.2 a.e = cyclicStartSpec NH fPre (outLight a.c2) (fPre (D.dst a.e)).val) ∧
     (computeCyclicStarts NH fPre provRep lightArcs outLight).cost ≤
-      30 * NH.K + 55 * lightArcs.length + 10 * D.N := by
+      60 * NH.K + 85 * lightArcs.length + 10 * D.N + 4 := by
   -- Track lengths and exact item contents of the three list builds
   have hprov_build : ∀ (cs : List (Fin NH.K)) (acc : List (SweepItem NH.K D.M D.N)),
       (Comp.foldlM (fun a c => Comp.emit .arrayWrite (.provEntry c (fPre (provRep c)) :: a)) acc cs).val =
         (cs.reverse.map fun c => SweepItem.provEntry c (fPre (provRep c))) ++ acc ∧
       (Comp.foldlM (fun a c => Comp.emit .arrayWrite (.provEntry c (fPre (provRep c)) :: a)) acc cs).cost =
-        cs.length := by
+        6 * cs.length + 1 := by
     intro cs
     induction cs with
-    | nil => intro acc; simp [Comp.foldlM]
+    | nil => intro acc; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
     | cons c rest ih =>
       intro acc
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost,
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost,
         List.reverse_cons, List.map_append, List.map_cons, List.map_nil, List.length_cons]
       have h := ih (.provEntry c (fPre (provRep c)) :: acc)
       exact ⟨by rw [h.1, List.append_assoc]; rfl, by omega⟩
@@ -2111,13 +2118,13 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
       (Comp.foldlM (fun a r => Comp.emit .arrayWrite (.arcEntry r.c2 (fPre (D.dst r.e)) r.e :: a)) acc as).val =
         (as.reverse.map fun r => SweepItem.arcEntry r.c2 (fPre (D.dst r.e)) r.e) ++ acc ∧
       (Comp.foldlM (fun a r => Comp.emit .arrayWrite (.arcEntry r.c2 (fPre (D.dst r.e)) r.e :: a)) acc as).cost =
-        as.length := by
+        6 * as.length + 1 := by
     intro as
     induction as with
-    | nil => intro acc; simp [Comp.foldlM]
+    | nil => intro acc; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
     | cons r rest ih =>
       intro acc
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost,
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost,
         List.reverse_cons, List.map_append, List.map_cons, List.map_nil, List.length_cons]
       have h := ih (.arcEntry r.c2 (fPre (D.dst r.e)) r.e :: acc)
       exact ⟨by rw [h.1, List.append_assoc]; rfl, by omega⟩
@@ -2127,14 +2134,14 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
         acc ++ cs.flatMap (fun c => (buildChildTailItems NH fPre c 0 (outLight c)).val) ∧
       (Comp.foldlM (fun a c =>
         Comp.bind (buildChildTailItems NH fPre c 0 (outLight c)) fun ts => Comp.pure (a ++ ts)) acc cs).cost =
-        (cs.map fun c => (outLight c).length).sum := by
+        (cs.map fun c => (outLight c).length).sum + 5 * cs.length + 1 := by
     intro cs
     induction cs with
-    | nil => intro acc; simp [Comp.foldlM]
+    | nil => intro acc; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
     | cons c rest ih =>
       intro acc
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', Comp.pure_val, Comp.pure_cost,
-        List.flatMap_cons, List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', Comp.pure_val, Comp.pure_cost,
+        List.flatMap_cons, List.map_cons, List.sum_cons, List.length_cons]
       have h1 := buildChildTailItems_spec NH fPre c 0 (outLight c)
       have h2 := ih (acc ++ (buildChildTailItems NH fPre c 0 (outLight c)).val)
       exact ⟨by rw [h2.1, List.append_assoc], by omega⟩
@@ -2251,6 +2258,7 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
     induction ls with
     | nil =>
       intro st _ _
+      rw [Fold.nil_val]
       exact ⟨(fun i hi => by cases hi), (fun i hi => by cases hi), (fun _ _ => rfl), fun _ _ => rfl⟩
     | cons hd tl ih =>
       intro st hsort hst_ge
@@ -2268,7 +2276,7 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
         cases l with
         | nil => rfl
         | cons a tl2 => simp [List.getLast?_cons]
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       refine ⟨?_, ?_, ?_, ?_⟩
       · intro i hi c q hget huniq
         cases i with
@@ -3086,7 +3094,7 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
       omega
     have hr := hsw.2.1 i hi a.c2 (fPre (D.dst a.e)) a.e hget huniq
     simpa using hr.trans (hrev_tail_match i hi a.c2 (fPre (D.dst a.e)) (Or.inr ⟨a.e, hget⟩))
-  · -- Total cost bound: `≤ 30 * NH.K + 55 * lightArcs.length + 10 * D.N`
+  · -- Total cost bound: `≤ 60 * NH.K + 85 * lightArcs.length + 10 * D.N + 4`
     change (Comp.foldlM (fun acc c => Comp.emit .arrayWrite (SweepItem.provEntry c (fPre (provRep c)) :: acc))
         [] (List.finRange NH.K)).cost +
       ((Comp.foldlM (fun acc a => Comp.emit .arrayWrite (SweepItem.arcEntry a.c2 (fPre (D.dst a.e)) a.e :: acc))
@@ -3101,14 +3109,14 @@ private theorem computeCyclicStarts_spec {phys : Multigraph} {D : StateGraph phy
     rw [List.length_finRange] at c1
     have c2 := (harc_build lightArcs provItems).2
     have c3 := (htail_build (List.finRange NH.K) []).2
-    rw [hsum_list] at c3
+    rw [hsum_list, List.length_finRange] at c3
     have c4 := countingSort_cost_le D.N SweepItem.pre allItems
     have c5 := countingSort_cost_le NH.K SweepItem.child pass1
     rw [hpass1_perm.length_eq] at c5
     have c6 : (reverseComp pass2).cost = allItems.length := by
       simp [reverseComp, hpass2_perm.length_eq, hpass1_perm.length_eq]
     have c7 : (Comp.foldlM sweepStep ((none, 0), (fun _ => 0, fun _ => 0)) revPass).cost ≤
-        2 * revPass.length :=
+        7 * revPass.length + 1 :=
       Comp.foldlM_cost_le sweepStep 2 (fun st it => by cases it <;> simp [sweepStep]) _ _
     have hrev_len : revPass.length = allItems.length := by
       simp [hrev_eq, hpass2_perm.length_eq, hpass1_perm.length_eq]
@@ -3165,7 +3173,7 @@ private theorem buildOutArrays_spec {phys : Multigraph} {D : StateGraph phys}
     let res := (buildOutArrays NH outLight).val
     (∀ (c : Fin NH.K) (j : ℕ) (hj : j < (outLight c).length), res.1 c j = some ((outLight c)[j]'hj)) ∧
     (∀ c : Fin NH.K, res.2 c = (outLight c).length) ∧
-    (buildOutArrays NH outLight).cost = 2 * NH.K + ∑ c : Fin NH.K, (outLight c).length := by
+    (buildOutArrays NH outLight).cost = 7 * NH.K + (∑ c : Fin NH.K, (outLight c).length) + 1 := by
   let step := fun (st : (Fin NH.K → ℕ → Option (LightArcRec NH.K D.M)) × (Fin NH.K → ℕ)) (c : Fin NH.K) =>
     Comp.bind (buildListTable 0 (fun _ => none) (outLight c)) fun tbl =>
       Comp.emitN .arrayWrite 2 (Function.update st.1 c tbl, Function.update st.2 c (outLight c).length)
@@ -3174,16 +3182,16 @@ private theorem buildOutArrays_spec {phys : Multigraph} {D : StateGraph phys}
       (∀ c ∈ cs, (∀ j (hj : j < (outLight c).length), r.1 c j = some ((outLight c)[j]'hj)) ∧
         r.2 c = (outLight c).length) ∧
       (∀ c ∉ cs, r.1 c = st.1 c ∧ r.2 c = st.2 c) ∧
-      (Comp.foldlM step st cs).cost = (cs.map fun c => (outLight c).length + 2).sum := by
+      (Comp.foldlM step st cs).cost = (cs.map fun c => (outLight c).length + 2).sum + 5 * cs.length + 1 := by
     intro cs
     induction cs with
-    | nil => intro st _; simp [Comp.foldlM]
+    | nil => intro st _; simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]
     | cons x rest ih =>
       intro st hnd
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       have hb := buildListTable_spec 0 (fun _ => none) (outLight x)
       have hrec := ih (step st x).val hrest_nd
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons, List.length_cons]
       have hsc : (step st x).cost = (outLight x).length + 2 := by
         simp only [step, Comp.bind_cost', Comp.emitN_cost, hb.2.2]
       refine ⟨?_, ?_, by omega⟩
@@ -3218,7 +3226,7 @@ private theorem buildOutArrays_spec {phys : Multigraph} {D : StateGraph phys}
         rw [List.map_cons, List.sum_cons, List.toFinset_cons,
           Finset.sum_insert (List.mem_toFinset.not.mpr ha), ih htl]
     exact h1 (List.finRange NH.K) (List.nodup_finRange NH.K)
-  rw [hsum, Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin, smul_eq_mul]
+  rw [hsum, List.length_finRange, Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin, smul_eq_mul]
   omega
 
 /-- Mutable state for preorder-guided DFS across an internal node `X`. -/
@@ -3506,7 +3514,8 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
         2 * (((visChildren NH X st' \ visChildren NH X st).card - 1 : ℕ) : ℝ) * NH.nu X ∧
       -- 5. Cost bound!
       (dfsChild NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c xc startIdx st).cost ≤
-        ∑ u ∈ visChildren NH X st' \ visChildren NH X st, (35 + 35 * (outLight u).length) := by
+        ∑ u ∈ visChildren NH X st' \ visChildren NH X st, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) := by
+  have hκpos := treeQueryOverhead_pos
   intro rem
   induction rem with
   | zero =>
@@ -3515,7 +3524,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
     have hmem : c ∈ unvisChildren NH X st :=
       Finset.mem_filter.mpr ⟨Finset.mem_univ _, hpc, hvis⟩
     have hpos := Finset.card_pos.mpr ⟨c, hmem⟩
-    omega
+    first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
   | succ rem ih =>
     intro c xc startIdx st hpc hvis hxc hstart hpos hcard hinv
     -- State `st0` right after marking `c` visited:
@@ -3540,7 +3549,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
         · subst huc; simp
         · simp [Function.update_of_ne huc, huc]
       have hmem : c ∈ unvisChildren NH X st := Finset.mem_filter.mpr ⟨Finset.mem_univ _, hpc, hvis⟩
-      rw [heq, Finset.card_erase_of_mem hmem]; omega
+      rw [heq, Finset.card_erase_of_mem hmem]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     have hinv0 : DFSInv NH X outLight st0 (some (NH.childRank X c + 1)) :=
       { fin_nodup := hinv.fin_nodup
         fin_child := fun u hu => by
@@ -3552,9 +3561,9 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
         vis_rank_or_fin := fun u hpu hvu hunf => by
           dsimp only [st0] at hvu
           by_cases h : u = c
-          · subst h; omega
+          · subst h; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
           · rw [Function.update_of_ne h] at hvu
-            have := hinv.vis_rank_or_fin u hpu hvu hunf; omega
+            have := hinv.vis_rank_or_fin u hpu hvu hunf; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
         rep_below := fun u hpu hvu => by
           dsimp only [st0] at hvu ⊢
           by_cases h : u = c
@@ -3570,7 +3579,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
         adj_gaps := fun t ht => by
           dsimp only [st0] at ht ⊢
           have h1 := hinv.adj_gaps t ht
-          have hne1 : st.finished[t]'(by omega) ≠ c := fun h => hc_not_fin (h ▸ List.getElem_mem _)
+          have hne1 : st.finished[t]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) ≠ c := fun h => hc_not_fin (h ▸ List.getElem_mem _)
           have hne2 : st.finished[t + 1]'ht ≠ c := fun h => hc_not_fin (h ▸ List.getElem_mem _)
           rw [Function.update_of_ne hne1, Function.update_of_ne hne2]
           exact h1
@@ -3586,27 +3595,27 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
       by_cases h0 : (outLight c).length = 0
       · simp [h0]
       · have hlt : startIdx < (outLight c).length := by
-          rw [hstart]; exact cyclicStartSpec_lt NH fPre (outLight c) (fPre xc).val (by omega)
-        omega
+          rw [hstart]; exact cyclicStartSpec_lt NH fPre (outLight c) (fPre xc).val (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
+        first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     have hrot_get : ∀ (j : ℕ) (hj : j < deg),
-        outArr c (if deg = 0 then 0 else (startIdx + j) % deg) = some (rotArcs[j]'(by omega)) := by
+        outArr c (if deg = 0 then 0 else (startIdx + j) % deg) = some (rotArcs[j]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))) := by
       intro j hj
-      have hdeg_pos : 0 < deg := by omega
-      have hdeg_ne : deg ≠ 0 := by omega
+      have hdeg_pos : 0 < deg := by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+      have hdeg_ne : deg ≠ 0 := by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
       simp only [hdeg_ne, ↓reduceIte]
       have hmod_lt : (startIdx + j) % deg < (outLight c).length := by rw [← hdeg_eq]; exact Nat.mod_lt _ hdeg_pos
       rw [houtArr c _ hmod_lt]
       congr 1
       have hlt : startIdx < (outLight c).length := by
-        rw [hstart]; exact cyclicStartSpec_lt NH fPre (outLight c) (fPre xc).val (by omega)
+        rw [hstart]; exact cyclicStartSpec_lt NH fPre (outLight c) (fPre xc).val (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
       dsimp only [rotArcs]
       by_cases h1 : j < (outLight c).length - startIdx
       · rw [List.getElem_append_left (by rw [List.length_drop]; exact h1), List.getElem_drop]
-        congr 1; rw [Nat.mod_eq_of_lt (by omega)]
-      · rw [List.getElem_append_right (by rw [List.length_drop]; omega), List.getElem_take]
+        congr 1; rw [Nat.mod_eq_of_lt (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))]
+      · rw [List.getElem_append_right (by rw [List.length_drop]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])), List.getElem_take]
         congr 1
-        have hsum : startIdx + j = (j - ((outLight c).length - startIdx)) + deg := by omega
-        rw [hsum, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega), List.length_drop]
+        have hsum : startIdx + j = (j - ((outLight c).length - startIdx)) + deg := by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+        rw [hsum, Nat.add_mod_right, Nat.mod_eq_of_lt (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])), List.length_drop]
     -- Induction on `left` for `dfsChild.scanLoop`!
     -- Track `selectedTails : List (Fin D.N)` (a sublist of `(rotArcs.drop step).map src`) so we can bound the `F`-moves!
     have hscan_spec : ∀ (left step : ℕ) (pos : Fin D.N) (s : DFSState NH.K D.N),
@@ -3630,7 +3639,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
           s.visited u = true ∧ u ∉ s.finished) ∧
         (∀ u, NH.forest.parent u = some X → s.visited u = true →
           sE.rep u = s.rep u ∧ (u ∉ s.finished → u ∉ sE.finished)) ∧
-        (∀ j (hj : step ≤ j) (hj2 : j < deg), sE.visited (rotArcs[j]'(by omega)).c2 = true) ∧
+        (∀ j (hj : step ≤ j) (hj2 : j < deg), sE.visited (rotArcs[j]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))).c2 = true) ∧
         -- Tour length decomposed into `F`-moves along a sublist `sel` of `(rotArcs.drop step).map src`,
         -- plus recursive `dfsChild` subtrees + tree arcs!
         (∃ sel : List (Fin D.N),
@@ -3642,217 +3651,218 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
             2 * ((visChildren NH X sE \ visChildren NH X s).card : ℝ) * NH.nu X) ∧
         -- Cost bound!
         (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left step pos s).cost ≤
-          32 * left + ∑ u ∈ visChildren NH X sE \ visChildren NH X s, (35 + 35 * (outLight u).length) := by
-      intro left
-      induction left with
-      | zero =>
-        intro step pos s hsum hpos_c hcur hunv hinv_s _ _
-        simp only [dfsChild.scanLoop, Comp.pure_val, Comp.pure_cost]
-        refine ⟨hpos_c, hcur, hinv_s, Finset.Subset.refl _, fun u hu => ⟨hu, trivial, trivial⟩,
-          fun u _ => ⟨trivial, trivial, trivial⟩, fun u _ hv hnf => ⟨hv, hnf⟩, fun u _ _ => ⟨trivial, fun hnf => hnf⟩,
-          fun j hj hj2 => by omega, ?_, by simp⟩
-        refine ⟨[], List.nil_sublist _, Or.inl ⟨rfl, trivial⟩, ?_⟩
-        simp [closedWalkFDist]
-      | succ left ihl =>
-        intro step pos s hsum hpos_c hcur hunv hinv_s hvis_sub hact_s
-        have hstep_lt : step < deg := by omega
-        have hrot_step := hrot_get step hstep_lt
-        set a := rotArcs[step]'(by omega)
-        have ha_mem : a ∈ outLight c := by
-          have hm : a ∈ rotArcs := List.getElem_mem _
-          dsimp only [rotArcs] at hm
-          rcases List.mem_append.mp hm with h | h
-          · exact List.mem_of_mem_drop h
-          · exact List.mem_of_mem_take h
-        have hag := hol_good c a ha_mem hpc
-        have hdrop_eq : rotArcs.drop step = a :: rotArcs.drop (step + 1) := by
-          rw [← List.getElem_cons_drop (by omega : step < rotArcs.length)]
-        simp only [dfsChild.scanLoop, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost]
-        rw [hrot_step]
-        by_cases hvis_c2 : s.visited a.c2 = true
-        · simp only [hvis_c2, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost, ↓reduceIte]
-          have hrec := ihl (step + 1) pos s (by omega) hpos_c hcur hunv hinv_s hvis_sub hact_s
-          refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, hrec.2.2.2.2.1,
-            hrec.2.2.2.2.2.1, hrec.2.2.2.2.2.2.1, hrec.2.2.2.2.2.2.2.1, ?_, ?_, ?_⟩
-          · intro j hj1 hj2
-            rcases eq_or_lt_of_le hj1 with rfl | hlt
-            · have hm : a.c2 ∈ visChildren NH X s := Finset.mem_filter.mpr ⟨Finset.mem_univ _, hag.2.2.1, hvis_c2⟩
-              exact (Finset.mem_filter.mp (hrec.2.2.2.1 hm)).2.2
-            · exact hrec.2.2.2.2.2.2.2.2.1 j (by omega) hj2
-          · obtain ⟨sel, hsel_sub, hsel_end, hsel_len⟩ := hrec.2.2.2.2.2.2.2.2.2.1
-            refine ⟨sel, ?_, hsel_end, hsel_len⟩
-            rw [hdrop_eq, List.map_cons]; exact List.Sublist.cons _ hsel_sub
-          · have hc := hrec.2.2.2.2.2.2.2.2.2.2; omega
-        · have hvis_c2_f : s.visited a.c2 = false := Bool.eq_false_iff.mpr hvis_c2
-          simp only [hvis_c2_f, Bool.false_eq_true, ↓reduceIte, Comp.bind_val', Comp.bind_cost',
-            Comp.emit_val, Comp.emit_cost, Comp.realAdd_val, Comp.realAdd_cost]
-          have hfd_s := fDistComp_spec fIdx pos (D.src a.e)
-          rw [hfd_s.1]
-          have hne_c : c ≠ a.c2 := hag.2.1 ▸ hag.2.2.2.1
-          have hsrc_c : NH.forest.IsAncestor c (NH.leaf (D.src a.e)) := hag.2.1 ▸ hag.2.2.2.2.1
-          have hlt_rank : NH.childRank X c < NH.childRank X a.c2 :=
-            NH.light_acyclic X c a.c2 a.e hXI hpc hag.2.2.1 hne_c hsrc_c hag.2.2.2.2.2.1 hag.2.2.2.2.2.2
-          -- Build intermediate state `sPre` at `D.dst a.e` before recursing into `a.c2`:
-          let sMid : DFSState NH.K D.N :=
-            { s with tourLen := s.tourLen + fDist NH pos (D.src a.e), curPos := some (D.src a.e) }
-          have hinv_mid : DFSInv NH X outLight sMid (some (NH.childRank X c + 1)) :=
-            dfsInv_step_pos hinv_s hcur (fDist_nonneg NH pos (D.src a.e))
-              (fDist_certified_below NH c hpos_c hsrc_c)
-          let sPre : DFSState NH.K D.N :=
-            { s with tourLen := s.tourLen + fDist NH pos (D.src a.e) + D.len a.e, curPos := some (D.dst a.e) }
-          have hinv_pre_base : DFSInv NH X outLight sPre (some (NH.childRank X c + 1)) :=
-            dfsInv_step_pos hinv_mid rfl (D.len_nonneg a.e) (D.arc_feasible a.e)
-          have hinv_pre : DFSInv NH X outLight sPre (some (NH.childRank X a.c2)) :=
-            { fin_nodup := hinv_pre_base.fin_nodup
-              fin_child := hinv_pre_base.fin_child
-              vis_rank_or_fin := fun u hpu hvu hunf => by
-                have := hinv_pre_base.vis_rank_or_fin u hpu hvu hunf; omega
-              rep_below := hinv_pre_base.rep_below
-              mark_bounds := hinv_pre_base.mark_bounds
-              tourLen_nonneg := hinv_pre_base.tourLen_nonneg
-              cur_dist := hinv_pre_base.cur_dist
-              adj_gaps := hinv_pre_base.adj_gaps
-              topo_fin := hinv_pre_base.topo_fin }
-          have hchild := ih a.c2 (D.dst a.e) (arcStart a.e) sPre
-            hag.2.2.1 hvis_c2_f hag.2.2.2.2.2.1 (harcStart c a ha_mem hpc) rfl hunv hinv_pre
-          set sAfter := (dfsChild NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem a.c2 (D.dst a.e) (arcStart a.e) sPre).val
-          -- Build `sBack` after traversing `a.e` backward to `D.src a.e`:
-          let sBack : DFSState NH.K D.N :=
-            { sAfter with tourLen := sAfter.tourLen + D.len a.e, curPos := some (D.src a.e) }
-          have hinv_after_c : DFSInv NH X outLight sAfter (some (NH.childRank X c + 1)) :=
-            { fin_nodup := hchild.1.fin_nodup
-              fin_child := hchild.1.fin_child
-              vis_rank_or_fin := fun u hpu hvu hunf => by
-                have ⟨hv_pre, hnf_pre⟩ := hchild.2.2.2.2.2.2.2.1 u hpu hvu hunf
-                exact hinv_s.vis_rank_or_fin u hpu hv_pre hnf_pre
-              rep_below := hchild.1.rep_below
-              mark_bounds := hchild.1.mark_bounds
-              tourLen_nonneg := hchild.1.tourLen_nonneg
-              cur_dist := hchild.1.cur_dist
-              adj_gaps := hchild.1.adj_gaps
-              topo_fin := hchild.1.topo_fin }
-          have hdist_back : phys.dist (D.proj (D.dst a.e)) (D.proj (D.src a.e)) ≤ (D.len a.e : WithTop ℝ) := by
-            rw [phys.dist_comm]; exact D.arc_feasible a.e
-          have hinv_back : DFSInv NH X outLight sBack (some (NH.childRank X c + 1)) :=
-            dfsInv_step_pos hinv_after_c hchild.2.2.1 (D.len_nonneg a.e) hdist_back
-          have hvis_s_after : visChildren NH X s ⊆ visChildren NH X sBack := hchild.2.2.2.2.1
-          have hunv_back : (unvisChildren NH X sBack).card ≤ rem := by
-            have hsub : unvisChildren NH X sBack ⊆ unvisChildren NH X s := by
-              intro u hu
-              have hm := Finset.mem_filter.mp hu
-              refine Finset.mem_filter.mpr ⟨Finset.mem_univ _, hm.2.1, ?_⟩
-              cases hv0 : s.visited u with
-              | false => rfl
-              | true =>
-                exfalso
-                have h1 := hvis_s_after (Finset.mem_filter.mpr ⟨Finset.mem_univ _, hm.2.1, hv0⟩)
-                have h2 := (Finset.mem_filter.mp h1).2.2
-                rw [hm.2.2] at h2; exact Bool.noConfusion h2
-            exact le_trans (Finset.card_le_card hsub) hunv
-          have hact_back : ∀ u, NH.forest.parent u = some X → sBack.visited u = true → u ∉ sBack.finished →
-              st0.visited u = true ∧ u ∉ st0.finished := by
-            intro u hpu hvu hnf
-            have h1 := hchild.2.2.2.2.2.2.2.1 u hpu hvu hnf
-            exact hact_s u hpu h1.1 h1.2
-          have hrec := ihl (step + 1) (D.src a.e) sBack (by omega) hsrc_c rfl
-            hunv_back hinv_back (Finset.Subset.trans hvis_sub hvis_s_after) hact_back
-          set sE := (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).val.2
-          set posE := (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).val.1
-          have hdisj_v : Disjoint (visChildren NH X sBack \ visChildren NH X s) (visChildren NH X sE \ visChildren NH X sBack) := by
-            rw [Finset.disjoint_left]; intro u h1 h2
-            exact (Finset.mem_sdiff.mp h2).2 (Finset.mem_sdiff.mp h1).1
-          have hunion_v : (visChildren NH X sBack \ visChildren NH X s) ∪ (visChildren NH X sE \ visChildren NH X sBack) =
-              visChildren NH X sE \ visChildren NH X s := by
-            ext u; simp only [Finset.mem_union, Finset.mem_sdiff]
-            constructor
-            · rintro (⟨h1, h2⟩ | ⟨h1, _⟩)
-              · exact ⟨hrec.2.2.2.1 h1, h2⟩
-              · exact ⟨h1, fun hs => by exact absurd (hvis_s_after hs) (by assumption)⟩
-            · rintro ⟨h1, h2⟩
-              by_cases hb : u ∈ visChildren NH X sBack
-              · exact Or.inl ⟨hb, h2⟩
-              · exact Or.inr ⟨h1, hb⟩
-          have hc2_in_diff : a.c2 ∈ visChildren NH X sBack \ visChildren NH X s := by
-            refine Finset.mem_sdiff.mpr ⟨?_, by simp [visChildren, hvis_c2_f]⟩
-            exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, hag.2.2.1, (hchild.1.fin_child a.c2 hchild.2.1).2⟩
-          have hcard_pos : 1 ≤ (visChildren NH X sBack \ visChildren NH X s).card :=
-            Finset.card_pos.mpr ⟨a.c2, hc2_in_diff⟩
-          refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, Finset.Subset.trans hvis_s_after hrec.2.2.2.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-          · intro u hu
-            have h1 := hchild.2.2.2.2.2.1 u hu
-            have h2 := hrec.2.2.2.2.1 u h1.1
-            exact ⟨h2.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
-          · intro u hu
-            have h1 := hchild.2.2.2.2.2.2.1 u hu
-            have h2 := hrec.2.2.2.2.2.1 u hu
-            exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
-          · intro u hpu hvu hnf
-            have h1 := hrec.2.2.2.2.2.2.1 u hpu hvu hnf
-            exact hchild.2.2.2.2.2.2.2.1 u hpu h1.1 h1.2
-          · intro u hpu hvu
-            have h1 := hchild.2.2.2.2.2.2.2.2.1 u hpu hvu
-            have hvu' : sBack.visited u = true :=
-              (Finset.mem_filter.mp (hvis_s_after (Finset.mem_filter.mpr ⟨Finset.mem_univ _, hpu, hvu⟩))).2.2
-            have h2 := hrec.2.2.2.2.2.2.2.1 u hpu hvu'
-            exact ⟨h2.1.trans h1.1, fun hnf => h2.2 (h1.2 hnf)⟩
-          · intro j hj1 hj2
-            rcases eq_or_lt_of_le hj1 with rfl | hlt
-            · have hm := Finset.mem_sdiff.mp hc2_in_diff
-              exact (Finset.mem_filter.mp (hrec.2.2.2.1 hm.1)).2.2
-            · exact hrec.2.2.2.2.2.2.2.2.1 j (by omega) hj2
-          · -- Tour length bound!
-            obtain ⟨sel', hsel'_sub, hsel'_end, hsel'_len⟩ := hrec.2.2.2.2.2.2.2.2.2.1
-            refine ⟨D.src a.e :: sel', ?_, ?_, ?_⟩
-            · rw [hdrop_eq, List.map_cons]; exact List.Sublist.cons_cons _ hsel'_sub
-            · right
-              rcases hsel'_end with ⟨hsel_nil, hpos_eq⟩ | hl'
-              · rw [hsel_nil]; dsimp only [posE]; rw [hpos_eq]; rfl
-              · cases sel' with
-                | nil => cases hl'
-                | cons _ _ => simpa using hl'
-            · simp only [closedWalkFDist]
-              have hch_len := hchild.2.2.2.2.2.2.2.2.2.1
-              have hsum_S : (∑ u ∈ visChildren NH X sBack \ visChildren NH X s, 2 * NH.S u) +
-                  (∑ u ∈ visChildren NH X sE \ visChildren NH X sBack, 2 * NH.S u) =
-                  ∑ u ∈ visChildren NH X sE \ visChildren NH X s, 2 * NH.S u := by
+          32 * treeQueryOverhead * left + ∑ u ∈ visChildren NH X sE \ visChildren NH X s, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) := by
+      as_aux_lemma =>
+        intro left
+        induction left with
+        | zero =>
+          intro step pos s hsum hpos_c hcur hunv hinv_s _ _
+          simp only [dfsChild.scanLoop, Comp.pure_val, Comp.pure_cost]
+          refine ⟨hpos_c, hcur, hinv_s, Finset.Subset.refl _, fun u hu => ⟨hu, trivial, trivial⟩,
+            fun u _ => ⟨trivial, trivial, trivial⟩, fun u _ hv hnf => ⟨hv, hnf⟩, fun u _ _ => ⟨trivial, fun hnf => hnf⟩,
+            fun j hj hj2 => by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]), ?_, by simp⟩
+          refine ⟨[], List.nil_sublist _, Or.inl ⟨rfl, trivial⟩, ?_⟩
+          simp [closedWalkFDist]
+        | succ left ihl =>
+          intro step pos s hsum hpos_c hcur hunv hinv_s hvis_sub hact_s
+          have hstep_lt : step < deg := by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+          have hrot_step := hrot_get step hstep_lt
+          set a := rotArcs[step]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
+          have ha_mem : a ∈ outLight c := by
+            have hm : a ∈ rotArcs := List.getElem_mem _
+            dsimp only [rotArcs] at hm
+            rcases List.mem_append.mp hm with h | h
+            · exact List.mem_of_mem_drop h
+            · exact List.mem_of_mem_take h
+          have hag := hol_good c a ha_mem hpc
+          have hdrop_eq : rotArcs.drop step = a :: rotArcs.drop (step + 1) := by
+            rw [← List.getElem_cons_drop (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]) : step < rotArcs.length)]
+          simp only [dfsChild.scanLoop, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost]
+          rw [hrot_step]
+          by_cases hvis_c2 : s.visited a.c2 = true
+          · simp only [hvis_c2, Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost, ↓reduceIte]
+            have hrec := ihl (step + 1) pos s (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hpos_c hcur hunv hinv_s hvis_sub hact_s
+            refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, hrec.2.2.2.2.1,
+              hrec.2.2.2.2.2.1, hrec.2.2.2.2.2.2.1, hrec.2.2.2.2.2.2.2.1, ?_, ?_, ?_⟩
+            · intro j hj1 hj2
+              rcases eq_or_lt_of_le hj1 with rfl | hlt
+              · have hm : a.c2 ∈ visChildren NH X s := Finset.mem_filter.mpr ⟨Finset.mem_univ _, hag.2.2.1, hvis_c2⟩
+                exact (Finset.mem_filter.mp (hrec.2.2.2.1 hm)).2.2
+              · exact hrec.2.2.2.2.2.2.2.2.1 j (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hj2
+            · obtain ⟨sel, hsel_sub, hsel_end, hsel_len⟩ := hrec.2.2.2.2.2.2.2.2.2.1
+              refine ⟨sel, ?_, hsel_end, hsel_len⟩
+              rw [hdrop_eq, List.map_cons]; exact List.Sublist.cons _ hsel_sub
+            · have hc := hrec.2.2.2.2.2.2.2.2.2.2; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+          · have hvis_c2_f : s.visited a.c2 = false := Bool.eq_false_iff.mpr hvis_c2
+            simp only [hvis_c2_f, Bool.false_eq_true, ↓reduceIte, Comp.bind_val', Comp.bind_cost',
+              Comp.emit_val, Comp.emit_cost, Comp.realAdd_val, Comp.realAdd_cost]
+            have hfd_s := fDistComp_spec fIdx pos (D.src a.e)
+            rw [hfd_s.1]
+            have hne_c : c ≠ a.c2 := hag.2.1 ▸ hag.2.2.2.1
+            have hsrc_c : NH.forest.IsAncestor c (NH.leaf (D.src a.e)) := hag.2.1 ▸ hag.2.2.2.2.1
+            have hlt_rank : NH.childRank X c < NH.childRank X a.c2 :=
+              NH.light_acyclic X c a.c2 a.e hXI hpc hag.2.2.1 hne_c hsrc_c hag.2.2.2.2.2.1 hag.2.2.2.2.2.2
+            -- Build intermediate state `sPre` at `D.dst a.e` before recursing into `a.c2`:
+            let sMid : DFSState NH.K D.N :=
+              { s with tourLen := s.tourLen + fDist NH pos (D.src a.e), curPos := some (D.src a.e) }
+            have hinv_mid : DFSInv NH X outLight sMid (some (NH.childRank X c + 1)) :=
+              dfsInv_step_pos hinv_s hcur (fDist_nonneg NH pos (D.src a.e))
+                (fDist_certified_below NH c hpos_c hsrc_c)
+            let sPre : DFSState NH.K D.N :=
+              { s with tourLen := s.tourLen + fDist NH pos (D.src a.e) + D.len a.e, curPos := some (D.dst a.e) }
+            have hinv_pre_base : DFSInv NH X outLight sPre (some (NH.childRank X c + 1)) :=
+              dfsInv_step_pos hinv_mid rfl (D.len_nonneg a.e) (D.arc_feasible a.e)
+            have hinv_pre : DFSInv NH X outLight sPre (some (NH.childRank X a.c2)) :=
+              { fin_nodup := hinv_pre_base.fin_nodup
+                fin_child := hinv_pre_base.fin_child
+                vis_rank_or_fin := fun u hpu hvu hunf => by
+                  have := hinv_pre_base.vis_rank_or_fin u hpu hvu hunf; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+                rep_below := hinv_pre_base.rep_below
+                mark_bounds := hinv_pre_base.mark_bounds
+                tourLen_nonneg := hinv_pre_base.tourLen_nonneg
+                cur_dist := hinv_pre_base.cur_dist
+                adj_gaps := hinv_pre_base.adj_gaps
+                topo_fin := hinv_pre_base.topo_fin }
+            have hchild := ih a.c2 (D.dst a.e) (arcStart a.e) sPre
+              hag.2.2.1 hvis_c2_f hag.2.2.2.2.2.1 (harcStart c a ha_mem hpc) rfl hunv hinv_pre
+            set sAfter := (dfsChild NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem a.c2 (D.dst a.e) (arcStart a.e) sPre).val
+            -- Build `sBack` after traversing `a.e` backward to `D.src a.e`:
+            let sBack : DFSState NH.K D.N :=
+              { sAfter with tourLen := sAfter.tourLen + D.len a.e, curPos := some (D.src a.e) }
+            have hinv_after_c : DFSInv NH X outLight sAfter (some (NH.childRank X c + 1)) :=
+              { fin_nodup := hchild.1.fin_nodup
+                fin_child := hchild.1.fin_child
+                vis_rank_or_fin := fun u hpu hvu hunf => by
+                  have ⟨hv_pre, hnf_pre⟩ := hchild.2.2.2.2.2.2.2.1 u hpu hvu hunf
+                  exact hinv_s.vis_rank_or_fin u hpu hv_pre hnf_pre
+                rep_below := hchild.1.rep_below
+                mark_bounds := hchild.1.mark_bounds
+                tourLen_nonneg := hchild.1.tourLen_nonneg
+                cur_dist := hchild.1.cur_dist
+                adj_gaps := hchild.1.adj_gaps
+                topo_fin := hchild.1.topo_fin }
+            have hdist_back : phys.dist (D.proj (D.dst a.e)) (D.proj (D.src a.e)) ≤ (D.len a.e : WithTop ℝ) := by
+              rw [phys.dist_comm]; exact D.arc_feasible a.e
+            have hinv_back : DFSInv NH X outLight sBack (some (NH.childRank X c + 1)) :=
+              dfsInv_step_pos hinv_after_c hchild.2.2.1 (D.len_nonneg a.e) hdist_back
+            have hvis_s_after : visChildren NH X s ⊆ visChildren NH X sBack := hchild.2.2.2.2.1
+            have hunv_back : (unvisChildren NH X sBack).card ≤ rem := by
+              have hsub : unvisChildren NH X sBack ⊆ unvisChildren NH X s := by
+                intro u hu
+                have hm := Finset.mem_filter.mp hu
+                refine Finset.mem_filter.mpr ⟨Finset.mem_univ _, hm.2.1, ?_⟩
+                cases hv0 : s.visited u with
+                | false => rfl
+                | true =>
+                  exfalso
+                  have h1 := hvis_s_after (Finset.mem_filter.mpr ⟨Finset.mem_univ _, hm.2.1, hv0⟩)
+                  have h2 := (Finset.mem_filter.mp h1).2.2
+                  rw [hm.2.2] at h2; exact Bool.noConfusion h2
+              exact le_trans (Finset.card_le_card hsub) hunv
+            have hact_back : ∀ u, NH.forest.parent u = some X → sBack.visited u = true → u ∉ sBack.finished →
+                st0.visited u = true ∧ u ∉ st0.finished := by
+              intro u hpu hvu hnf
+              have h1 := hchild.2.2.2.2.2.2.2.1 u hpu hvu hnf
+              exact hact_s u hpu h1.1 h1.2
+            have hrec := ihl (step + 1) (D.src a.e) sBack (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hsrc_c rfl
+              hunv_back hinv_back (Finset.Subset.trans hvis_sub hvis_s_after) hact_back
+            set sE := (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).val.2
+            set posE := (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).val.1
+            have hdisj_v : Disjoint (visChildren NH X sBack \ visChildren NH X s) (visChildren NH X sE \ visChildren NH X sBack) := by
+              rw [Finset.disjoint_left]; intro u h1 h2
+              exact (Finset.mem_sdiff.mp h2).2 (Finset.mem_sdiff.mp h1).1
+            have hunion_v : (visChildren NH X sBack \ visChildren NH X s) ∪ (visChildren NH X sE \ visChildren NH X sBack) =
+                visChildren NH X sE \ visChildren NH X s := by
+              ext u; simp only [Finset.mem_union, Finset.mem_sdiff]
+              constructor
+              · rintro (⟨h1, h2⟩ | ⟨h1, _⟩)
+                · exact ⟨hrec.2.2.2.1 h1, h2⟩
+                · exact ⟨h1, fun hs => by exact absurd (hvis_s_after hs) (by assumption)⟩
+              · rintro ⟨h1, h2⟩
+                by_cases hb : u ∈ visChildren NH X sBack
+                · exact Or.inl ⟨hb, h2⟩
+                · exact Or.inr ⟨h1, hb⟩
+            have hc2_in_diff : a.c2 ∈ visChildren NH X sBack \ visChildren NH X s := by
+              refine Finset.mem_sdiff.mpr ⟨?_, by simp [visChildren, hvis_c2_f]⟩
+              exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, hag.2.2.1, (hchild.1.fin_child a.c2 hchild.2.1).2⟩
+            have hcard_pos : 1 ≤ (visChildren NH X sBack \ visChildren NH X s).card :=
+              Finset.card_pos.mpr ⟨a.c2, hc2_in_diff⟩
+            refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, Finset.Subset.trans hvis_s_after hrec.2.2.2.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+            · intro u hu
+              have h1 := hchild.2.2.2.2.2.1 u hu
+              have h2 := hrec.2.2.2.2.1 u h1.1
+              exact ⟨h2.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
+            · intro u hu
+              have h1 := hchild.2.2.2.2.2.2.1 u hu
+              have h2 := hrec.2.2.2.2.2.1 u hu
+              exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
+            · intro u hpu hvu hnf
+              have h1 := hrec.2.2.2.2.2.2.1 u hpu hvu hnf
+              exact hchild.2.2.2.2.2.2.2.1 u hpu h1.1 h1.2
+            · intro u hpu hvu
+              have h1 := hchild.2.2.2.2.2.2.2.2.1 u hpu hvu
+              have hvu' : sBack.visited u = true :=
+                (Finset.mem_filter.mp (hvis_s_after (Finset.mem_filter.mpr ⟨Finset.mem_univ _, hpu, hvu⟩))).2.2
+              have h2 := hrec.2.2.2.2.2.2.2.1 u hpu hvu'
+              exact ⟨h2.1.trans h1.1, fun hnf => h2.2 (h1.2 hnf)⟩
+            · intro j hj1 hj2
+              rcases eq_or_lt_of_le hj1 with rfl | hlt
+              · have hm := Finset.mem_sdiff.mp hc2_in_diff
+                exact (Finset.mem_filter.mp (hrec.2.2.2.1 hm.1)).2.2
+              · exact hrec.2.2.2.2.2.2.2.2.1 j (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hj2
+            · -- Tour length bound!
+              obtain ⟨sel', hsel'_sub, hsel'_end, hsel'_len⟩ := hrec.2.2.2.2.2.2.2.2.2.1
+              refine ⟨D.src a.e :: sel', ?_, ?_, ?_⟩
+              · rw [hdrop_eq, List.map_cons]; exact List.Sublist.cons_cons _ hsel'_sub
+              · right
+                rcases hsel'_end with ⟨hsel_nil, hpos_eq⟩ | hl'
+                · rw [hsel_nil]; dsimp only [posE]; rw [hpos_eq]; rfl
+                · cases sel' with
+                  | nil => cases hl'
+                  | cons _ _ => simpa using hl'
+              · simp only [closedWalkFDist]
+                have hch_len := hchild.2.2.2.2.2.2.2.2.2.1
+                have hsum_S : (∑ u ∈ visChildren NH X sBack \ visChildren NH X s, 2 * NH.S u) +
+                    (∑ u ∈ visChildren NH X sE \ visChildren NH X sBack, 2 * NH.S u) =
+                    ∑ u ∈ visChildren NH X sE \ visChildren NH X s, 2 * NH.S u := by
+                  rw [← Finset.sum_union hdisj_v, hunion_v]
+                have hcard_add : ((visChildren NH X sBack \ visChildren NH X s).card - 1 : ℕ) + 1 +
+                    (visChildren NH X sE \ visChildren NH X sBack).card =
+                    (visChildren NH X sE \ visChildren NH X s).card := by
+                  have := Finset.card_union_of_disjoint hdisj_v
+                  rw [hunion_v] at this; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
+                have hcard_R : (((visChildren NH X sBack \ visChildren NH X s).card - 1 : ℕ) : ℝ) + 1 +
+                    ((visChildren NH X sE \ visChildren NH X sBack).card : ℝ) =
+                    ((visChildren NH X sE \ visChildren NH X s).card : ℝ) := by
+                  exact_mod_cast hcard_add
+                have hlen_lt : D.len a.e < NH.nu X := hag.2.2.2.2.2.2
+                have hsback_t : sBack.tourLen = sAfter.tourLen + D.len a.e := rfl
+                have hspre_t : sPre.tourLen = s.tourLen + fDist NH pos (D.src a.e) + D.len a.e := rfl
+                have hvs_eq : visChildren NH X sPre = visChildren NH X s := rfl
+                have hvback_eq : visChildren NH X sBack = visChildren NH X sAfter := rfl
+                rw [hvs_eq, ← hvback_eq, hspre_t] at hch_len
+                rw [hsback_t] at hsel'_len
+                nlinarith [NH.nu_pos X hXI]
+            · -- Cost bound!
+              have hch_cost := hchild.2.2.2.2.2.2.2.2.2.2
+              have hrec_cost : (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).cost ≤
+                  32 * treeQueryOverhead * left + ∑ u ∈ visChildren NH X sE \ visChildren NH X sBack, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) :=
+                hrec.2.2.2.2.2.2.2.2.2.2
+              have hsum_c : (∑ u ∈ visChildren NH X sBack \ visChildren NH X s, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length)) +
+                  (∑ u ∈ visChildren NH X sE \ visChildren NH X sBack, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length)) =
+                  ∑ u ∈ visChildren NH X sE \ visChildren NH X s, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) := by
                 rw [← Finset.sum_union hdisj_v, hunion_v]
-              have hcard_add : ((visChildren NH X sBack \ visChildren NH X s).card - 1 : ℕ) + 1 +
-                  (visChildren NH X sE \ visChildren NH X sBack).card =
-                  (visChildren NH X sE \ visChildren NH X s).card := by
-                have := Finset.card_union_of_disjoint hdisj_v
-                rw [hunion_v] at this; omega
-              have hcard_R : (((visChildren NH X sBack \ visChildren NH X s).card - 1 : ℕ) : ℝ) + 1 +
-                  ((visChildren NH X sE \ visChildren NH X sBack).card : ℝ) =
-                  ((visChildren NH X sE \ visChildren NH X s).card : ℝ) := by
-                exact_mod_cast hcard_add
-              have hlen_lt : D.len a.e < NH.nu X := hag.2.2.2.2.2.2
-              have hsback_t : sBack.tourLen = sAfter.tourLen + D.len a.e := rfl
-              have hspre_t : sPre.tourLen = s.tourLen + fDist NH pos (D.src a.e) + D.len a.e := rfl
-              have hvs_eq : visChildren NH X sPre = visChildren NH X s := rfl
+              have hfd_c := hfd_s.2
               have hvback_eq : visChildren NH X sBack = visChildren NH X sAfter := rfl
-              rw [hvs_eq, ← hvback_eq, hspre_t] at hch_len
-              rw [hsback_t] at hsel'_len
-              nlinarith [NH.nu_pos X hXI]
-          · -- Cost bound!
-            have hch_cost := hchild.2.2.2.2.2.2.2.2.2.2
-            have hrec_cost : (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).cost ≤
-                32 * left + ∑ u ∈ visChildren NH X sE \ visChildren NH X sBack, (35 + 35 * (outLight u).length) :=
-              hrec.2.2.2.2.2.2.2.2.2.2
-            have hsum_c : (∑ u ∈ visChildren NH X sBack \ visChildren NH X s, (35 + 35 * (outLight u).length)) +
-                (∑ u ∈ visChildren NH X sE \ visChildren NH X sBack, (35 + 35 * (outLight u).length)) =
-                ∑ u ∈ visChildren NH X sE \ visChildren NH X s, (35 + 35 * (outLight u).length) := by
-              rw [← Finset.sum_union hdisj_v, hunion_v]
-            have hfd_c := hfd_s.2
-            have hvback_eq : visChildren NH X sBack = visChildren NH X sAfter := rfl
-            have hvs_eq : visChildren NH X sPre = visChildren NH X s := rfl
-            rw [hvs_eq, ← hvback_eq] at hch_cost
-            change 1 + (1 + ((fDistComp fIdx (fRootDistSpec NH) pos (D.src a.e)).cost +
-              (1 + (1 + (1 + ((dfsChild NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem a.c2 (D.dst a.e) (arcStart a.e) sPre).cost +
-              (1 + (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).cost))))))) ≤
-              32 * (left + 1) + ∑ u ∈ visChildren NH X sE \ visChildren NH X s, (35 + 35 * (outLight u).length)
-            omega
+              have hvs_eq : visChildren NH X sPre = visChildren NH X s := rfl
+              rw [hvs_eq, ← hvback_eq] at hch_cost
+              change 1 + (1 + ((fDistComp fIdx (fRootDistSpec NH) pos (D.src a.e)).cost +
+                (1 + (1 + (1 + ((dfsChild NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem a.c2 (D.dst a.e) (arcStart a.e) sPre).cost +
+                (1 + (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg left (step + 1) (D.src a.e) sBack).cost))))))) ≤
+                32 * treeQueryOverhead * (left + 1) + ∑ u ∈ visChildren NH X sE \ visChildren NH X s, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length)
+              first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     -- Apply `hscan_spec` to `(deg, 0, xc, st0)` and close the final return-to-`xc` step!
-    have hscan := hscan_spec deg 0 xc st0 (by omega) hxc rfl hunvis0 hinv0 (Finset.Subset.refl _)
+    have hscan := hscan_spec deg 0 xc st0 (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hxc rfl hunvis0 hinv0 (Finset.Subset.refl _)
       (fun u _ hv hnf => ⟨hv, hnf⟩)
     set resScan := (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg deg 0 xc st0).val
     set posEnd := resScan.1
@@ -3872,7 +3882,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
           (fDistComp fIdx (fRootDistSpec NH) posEnd xc).cost + 1 + 2 := by
       simp only [dfsChild, Comp.bind_val', Comp.bind_cost', Comp.emitN_val, Comp.emitN_cost,
         Comp.realAdd_val, Comp.realAdd_cost, st0, deg, resScan, posEnd, st1]
-      omega
+      first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     rw [hstF_eq, hcost_eq]
     have hc_vis_pair := hscan.2.2.2.2.2.2.2.1 c hpc (by simp [st0])
     have hc_not_fin1 : c ∉ st1.finished := hc_vis_pair.2 hc_not_fin
@@ -3894,7 +3904,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
         exact ha.symm
       obtain ⟨j, hj, hjeq⟩ := List.mem_iff_getElem.mp ha_rot
       have hvis_a : st1.visited a.c2 = true := by
-        have h := hscan.2.2.2.2.2.2.2.2.1 j (Nat.zero_le _) (by omega)
+        have h := hscan.2.2.2.2.2.2.2.2.1 j (Nat.zero_le _) (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
         rwa [← hjeq]
       by_contra hnf
       have hag := hol_good c a ha hpc
@@ -3903,7 +3913,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
       have hrank_gt : NH.childRank X c < NH.childRank X a.c2 :=
         NH.light_acyclic X c a.c2 a.e hXI hpc hag.2.2.1 (hag.2.1 ▸ hag.2.2.2.1) (hag.2.1 ▸ hag.2.2.2.2.1)
           hag.2.2.2.2.2.1 hag.2.2.2.2.2.2
-      omega
+      first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     -- Prove `DFSInv NH X outLight stF (some (NH.childRank X c))`!
     have hinvF : DFSInv NH X outLight stF (some (NH.childRank X c)) :=
       { fin_nodup := List.nodup_cons.mpr ⟨hc_not_fin1, hinv_ret.fin_nodup⟩
@@ -3938,7 +3948,7 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
           cases t with
           | zero =>
             simp only [stF, List.getElem_cons_zero, List.getElem_cons_succ]
-            have h0lt : 0 < st1.finished.length := by simp [stF] at ht; omega
+            have h0lt : 0 < st1.finished.length := by simp [stF] at ht; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
             set prev := st1.finished[0]'h0lt
             have hprev_mem : prev ∈ st1.finished := List.getElem_mem h0lt
             have hprev_ne : prev ≠ c := fun h => hc_not_fin1 (h ▸ hprev_mem)
@@ -3948,9 +3958,9 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
             exact hinv_ret.cur_dist xc rfl prev hprev_mem
           | succ t' =>
             simp only [stF, List.getElem_cons_succ]
-            have ht' : t' + 1 < st1.finished.length := by simp [stF] at ht; omega
+            have ht' : t' + 1 < st1.finished.length := by simp [stF] at ht; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
             have h1 := hinv_ret.adj_gaps t' ht'
-            have hne1 : st1.finished[t']'(by omega) ≠ c := fun h => hc_not_fin1 (h ▸ List.getElem_mem _)
+            have hne1 : st1.finished[t']'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) ≠ c := fun h => hc_not_fin1 (h ▸ List.getElem_mem _)
             have hne2 : st1.finished[t' + 1]'ht' ≠ c := fun h => hc_not_fin1 (h ▸ List.getElem_mem _)
             rw [Function.update_of_ne hne1, Function.update_of_ne hne2]
             exact h1
@@ -3960,14 +3970,14 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
             have ha_ne : a.c2 ≠ u := fun h => hc_not_fin1 (h ▸ ha_fin)
             refine ⟨List.mem_cons_of_mem _ ha_fin, ?_⟩
             simp only [stF, List.idxOf_cons_self, List.idxOf_cons_ne _ ha_ne.symm]
-            omega
+            first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
           · have h2 := hinv_ret.topo_fin u h1 a ha
             have hu_ne : u ≠ c := fun h => hc_not_fin1 (h ▸ h1)
             have ha_ne : a.c2 ≠ c := fun h => hc_not_fin1 (h ▸ h2.1)
             refine ⟨List.mem_cons_of_mem _ h2.1, ?_⟩
             simp only [stF, List.idxOf_cons_ne _ hu_ne.symm, List.idxOf_cons_ne _ ha_ne.symm]
             have hlt2 : st1.finished.idxOf u < st1.finished.idxOf a.c2 := h2.2
-            omega }
+            first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]) }
     -- Prove the Lemma 4.4 tour length increment bound using `fDist_cyclic_path_le_two_sum`!
     have hvis_eq : visChildren NH X stF = visChildren NH X st1 := rfl
     have hvis_sub_all : visChildren NH X st ⊆ visChildren NH X stF :=
@@ -4044,13 +4054,13 @@ private theorem dfsChild_spec {phys : Multigraph} {D : StateGraph phys}
     -- Prove the cost bound!
     have hcost_bound : 2 + (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg deg 0 xc st0).cost +
         (fDistComp fIdx (fRootDistSpec NH) posEnd xc).cost + 1 + 2 ≤
-        ∑ u ∈ visChildren NH X stF \ visChildren NH X st, (35 + 35 * (outLight u).length) := by
+        ∑ u ∈ visChildren NH X stF \ visChildren NH X st, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) := by
       rw [hdiff_split, Finset.sum_insert hc_not_diff1]
       have hsc_c : (dfsChild.scanLoop NH fIdx (fRootDistSpec NH) outArr outLen arcStart rem c startIdx deg deg 0 xc st0).cost ≤
-          32 * deg + ∑ u ∈ visChildren NH X st1 \ visChildren NH X st0, (35 + 35 * (outLight u).length) :=
+          32 * treeQueryOverhead * deg + ∑ u ∈ visChildren NH X st1 \ visChildren NH X st0, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) :=
         hscan.2.2.2.2.2.2.2.2.2.2
       have hfd_c := hfd_back.2
-      omega
+      first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     refine ⟨hinvF, List.mem_cons_self .., rfl, hc_rep1, hvis_sub_all, ?_, ?_, ?_, ?_, htour_bound, hcost_bound⟩
     · intro u hu
       have h1 := hscan.2.2.2.2.1 u hu
@@ -4148,7 +4158,8 @@ private theorem dfsRootsLoop_spec {phys : Multigraph} {D : StateGraph phys}
           (∑ u ∈ visChildren NH X st' \ visChildren NH X st, 2 * NH.S u) +
           2 * ((visChildren NH X st' \ visChildren NH X st).card : ℝ) * NH.nu X) ∧
       (dfsRootsLoop NH fIdx (fRootDistSpec NH) outArr outLen provRep provStart arcStart fuel cs prevRoot st).cost ≤
-        30 * cs.length + ∑ u ∈ visChildren NH X st' \ visChildren NH X st, (35 + 35 * (outLight u).length) := by
+        30 * treeQueryOverhead * cs.length + ∑ u ∈ visChildren NH X st' \ visChildren NH X st, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) := by
+  have hκpos := treeQueryOverhead_pos
   intro cs
   induction cs with
   | nil =>
@@ -4172,7 +4183,7 @@ private theorem dfsRootsLoop_spec {phys : Multigraph} {D : StateGraph phys}
         · exact hrec.2.2.1 u hr
       · obtain ⟨roots, hsub, hlen⟩ := hrec.2.2.2.2.2.1
         exact ⟨roots, List.Sublist.cons _ hsub, hlen⟩
-      · have := hrec.2.2.2.2.2.2; simp only [List.length_cons]; omega
+      · have := hrec.2.2.2.2.2.2; simp only [List.length_cons]; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     · have hvis_f : st.visited c = false := Bool.eq_false_iff.mpr hvis_c
       simp only [hvis_f, Bool.false_eq_true, ↓reduceIte, Comp.bind_val', Comp.bind_cost',
         Comp.emit_val, Comp.emit_cost]
@@ -4186,13 +4197,13 @@ private theorem dfsRootsLoop_spec {phys : Multigraph} {D : StateGraph phys}
         | some rp => Comp.bind (fDistComp fIdx (fRootDistSpec NH) rp rc) fun fd => Comp.realAdd st.tourLen fd
       have htComp_spec :
           tComp.val = (match prevRoot with | none => st.tourLen | some rp => st.tourLen + fDist NH rp rc) ∧
-          tComp.cost ≤ 23 := by
+          tComp.cost ≤ 23 * treeQueryOverhead := by
         cases prevRoot with
         | none => simp [tComp]
         | some rp =>
           have hf := fDistComp_spec fIdx rp rc
           simp only [tComp, Comp.bind_val', Comp.bind_cost', Comp.realAdd_val, Comp.realAdd_cost, hf.1]
-          exact ⟨trivial, by omega⟩
+          exact ⟨trivial, by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])⟩
       let stStart : DFSState NH.K D.N := { st with tourLen := tComp.val, curPos := some rc }
       have hinv_start : DFSInv NH X outLight stStart (some (NH.childRank X c)) := by
         cases prevRoot with
@@ -4291,7 +4302,7 @@ private theorem dfsRootsLoop_spec {phys : Multigraph} {D : StateGraph phys}
         have hcard_le : ((visChildren NH X stMid \ visChildren NH X st).card - 1 : ℕ) +
             (visChildren NH X stE \ visChildren NH X stMid).card ≤
             (visChildren NH X stE \ visChildren NH X st).card := by
-          have := Finset.card_union_of_disjoint hdisj_v; rw [hunion_v] at this; omega
+          have := Finset.card_union_of_disjoint hdisj_v; rw [hunion_v] at this; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
         have hcard_R : (((visChildren NH X stMid \ visChildren NH X st).card - 1 : ℕ) : ℝ) +
             ((visChildren NH X stE \ visChildren NH X stMid).card : ℝ) ≤
             ((visChildren NH X stE \ visChildren NH X st).card : ℝ) := by
@@ -4313,9 +4324,9 @@ private theorem dfsRootsLoop_spec {phys : Multigraph} {D : StateGraph phys}
           nlinarith
       · have hch_c := hchild.2.2.2.2.2.2.2.2.2.2
         have hrec_c := hrec.2.2.2.2.2.2
-        have hsum_c : (∑ u ∈ visChildren NH X stMid \ visChildren NH X st, (35 + 35 * (outLight u).length)) +
-            (∑ u ∈ visChildren NH X stE \ visChildren NH X stMid, (35 + 35 * (outLight u).length)) =
-            ∑ u ∈ visChildren NH X stE \ visChildren NH X st, (35 + 35 * (outLight u).length) := by
+        have hsum_c : (∑ u ∈ visChildren NH X stMid \ visChildren NH X st, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length)) +
+            (∑ u ∈ visChildren NH X stE \ visChildren NH X stMid, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length)) =
+            ∑ u ∈ visChildren NH X stE \ visChildren NH X st, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) := by
           rw [← Finset.sum_union hdisj_v, hunion_v]
         have hstStart_vis : visChildren NH X stStart = visChildren NH X st := rfl
         rw [hstStart_vis] at hch_c
@@ -4324,7 +4335,7 @@ private theorem dfsRootsLoop_spec {phys : Multigraph} {D : StateGraph phys}
           ((dfsChild NH fIdx (fRootDistSpec NH) outArr outLen arcStart fuel c rc (provStart c) stStart).cost +
             (dfsRootsLoop NH fIdx (fRootDistSpec NH) outArr outLen provRep provStart arcStart fuel rest (some rc) stMid).cost)))) ≤ _
         simp only [List.length_cons]
-        omega
+        first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
 
 /-- Specification of `runAllChildDFS` across all internal nodes `X` (Lemmas 4.4 & 4.5!). -/
 private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
@@ -4376,7 +4387,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
     (∀ x, rep (NH.leaf x) = x) ∧
     (∀ X t, 0 ≤ gap X t) ∧
     (∀ (X : Fin NH.K) (t : ℕ) (ht : t + 1 < (chOrd X).length),
-      let c1 := (chOrd X)[t]'(by omega); let c2 := (chOrd X)[t + 1]'ht
+      let c1 := (chOrd X)[t]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])); let c2 := (chOrd X)[t + 1]'ht
       phys.dist (D.proj (rep c1)) (D.proj (rep c2)) ≤ (gap X t : WithTop ℝ) ∧
       phys.dist (D.proj (rep c2)) (D.proj (rep c1)) ≤ (gap X t : WithTop ℝ)) ∧
     (∀ (X : Fin NH.K), NH.isInternal X = true →
@@ -4384,7 +4395,8 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
         2 * (∑ c ∈ Finset.univ.filter (fun c : Fin NH.K => NH.forest.parent c = some X), NH.S c) +
         2 * ((chOrd X).length : ℝ) * NH.nu X + 2 * NH.S X) ∧
     (runAllChildDFS NH fIdx (fRootDistSpec NH) sortedCh provRep outArr outLen provStart arcStart).cost ≤
-      3 * NH.K + 70 * (∑ X : Fin NH.K, (sortedCh X).length) + 35 * (∑ c : Fin NH.K, (outLight c).length) := by
+      8 * NH.K + 1 + 70 * treeQueryOverhead * (∑ X : Fin NH.K, (sortedCh X).length) + 35 * treeQueryOverhead * (∑ c : Fin NH.K, (outLight c).length) := by
+  have hκpos := treeQueryOverhead_pos
   let Acc := (Fin NH.K → Bool) × (Fin NH.K → Fin D.N) × (Fin NH.K → ℝ) ×
       (Fin NH.K → List (Fin NH.K)) × (Fin NH.K → ℕ → ℝ)
   let step : Acc → Fin NH.K → Comp Acc := fun acc X =>
@@ -4409,7 +4421,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
       D.len e < NH.nu X → (acc.2.2.2.1 X).idxOf c1 < (acc.2.2.2.1 X).idxOf c2) ∧
     (∀ t, 0 ≤ acc.2.2.2.2 X t) ∧
     (∀ t (ht : t + 1 < (acc.2.2.2.1 X).length),
-      let c1 := (acc.2.2.2.1 X)[t]'(by omega); let c2 := (acc.2.2.2.1 X)[t + 1]'ht
+      let c1 := (acc.2.2.2.1 X)[t]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])); let c2 := (acc.2.2.2.1 X)[t + 1]'ht
       phys.dist (D.proj (acc.2.1 c1)) (D.proj (acc.2.1 c2)) ≤ (acc.2.2.2.2 X t : WithTop ℝ) ∧
       phys.dist (D.proj (acc.2.1 c2)) (D.proj (acc.2.1 c1)) ≤ (acc.2.2.2.2 X t : WithTop ℝ)) ∧
     (NH.isInternal X = true →
@@ -4428,17 +4440,18 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
       (∀ u, NH.forest.IsAncestor u (NH.leaf (out.2.1 u))) ∧
       (∀ x, out.2.1 (NH.leaf x) = x) ∧
       (Comp.foldlM step acc Xs).cost ≤
-        (Xs.map fun X => 3 + 70 * (sortedCh X).length +
-          35 * ((sortedCh X).map fun c => (outLight c).length).sum).sum := by
+        (Xs.map fun X => 8 + 70 * treeQueryOverhead * (sortedCh X).length +
+          35 * treeQueryOverhead * ((sortedCh X).map fun c => (outLight c).length).sum).sum + 1 := by
     intro Xs
     induction Xs with
     | nil =>
       intro acc _ _ _ hrb hrl hg
-      exact ⟨fun X => hg X (by simp), hrb, hrl, by simp [Comp.foldlM]⟩
+      rw [Fold.nil_val]
+      exact ⟨fun X => hg X (by simp), hrb, hrl, by simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost]⟩
     | cons X rest ih =>
       intro acc hnd hunv hzero hrb hrl hg
       obtain ⟨hX_not, hrest_nd⟩ := List.nodup_cons.mp hnd
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
       by_cases hXI : NH.isInternal X = true
       · -- Internal node `X`: apply `dfsRootsLoop_spec` and `computeNodeGaps_spec`!
         let st0 : DFSState NH.K D.N :=
@@ -4475,7 +4488,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
         have hloop := dfsRootsLoop_spec NH fIdx fPre hsub_int X hXI outLight hol_goodX hol_sort
           outArr outLen houtArr houtLen provRep hprov_below provStart hprovStart arcStart
           (fun c a ha _ => harcStart c a ha) (sortedCh X).length (sortedCh X) none st0
-          (fun c hc => (hsc_mem X c).mp hc) (by omega) hinv0 (fun _ => rfl) (fun _ h => by cases h)
+          (fun c hc => (hsc_mem X c).mp hc) (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])) hinv0 (fun _ => rfl) (fun _ h => by cases h)
         set stF := (dfsRootsLoop NH fIdx (fRootDistSpec NH) outArr outLen provRep provStart arcStart
           (sortedCh X).length (sortedCh X) none st0).val
         have hgap_s := computeNodeGaps_spec stF.mark 0 stF.finished (fun _ => 0)
@@ -4486,7 +4499,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
              Function.update acc.2.2.2.2 X gX) := by
           simp only [step, hXI, ↓reduceIte, Comp.bind_val', Comp.emitN_val, st0, stF, gX]
         have hstep_cost : (step acc X).cost ≤
-            3 + 70 * (sortedCh X).length + 35 * ((sortedCh X).map fun c => (outLight c).length).sum := by
+            3 + 70 * treeQueryOverhead * (sortedCh X).length + 35 * treeQueryOverhead * ((sortedCh X).map fun c => (outLight c).length).sum := by
           have hfin_len : stF.finished.length = (sortedCh X).length := by
             have hperm : stF.finished.Perm (sortedCh X) := by
               rw [List.perm_ext_iff_of_nodup hloop.1.fin_nodup (hsc_nd X)]
@@ -4497,11 +4510,11 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
           have hvis_sub : visChildren NH X stF \ visChildren NH X st0 ⊆ (sortedCh X).toFinset := by
             intro c hc; rw [List.mem_toFinset, hsc_mem]
             exact (Finset.mem_filter.mp (Finset.mem_sdiff.mp hc).1).2.1
-          have hsum_le : (∑ u ∈ visChildren NH X stF \ visChildren NH X st0, (35 + 35 * (outLight u).length)) ≤
-              ∑ u ∈ (sortedCh X).toFinset, (35 + 35 * (outLight u).length) :=
+          have hsum_le : (∑ u ∈ visChildren NH X stF \ visChildren NH X st0, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length)) ≤
+              ∑ u ∈ (sortedCh X).toFinset, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) :=
             Finset.sum_le_sum_of_subset hvis_sub
-          have hsum_list : ∑ u ∈ (sortedCh X).toFinset, (35 + 35 * (outLight u).length) =
-              35 * (sortedCh X).length + 35 * ((sortedCh X).map fun c => (outLight c).length).sum := by
+          have hsum_list : ∑ u ∈ (sortedCh X).toFinset, (35 * treeQueryOverhead + 35 * treeQueryOverhead * (outLight u).length) =
+              35 * treeQueryOverhead * (sortedCh X).length + 35 * treeQueryOverhead * ((sortedCh X).map fun c => (outLight c).length).sum := by
             rw [Finset.sum_add_distrib, Finset.sum_const, smul_eq_mul, List.toFinset_card_of_nodup (hsc_nd X),
               ← Finset.mul_sum]
             have h1 : ∀ (ls : List (Fin NH.K)), ls.Nodup → (ls.map fun c => (outLight c).length).sum =
@@ -4512,7 +4525,8 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
                 intro hnd'; obtain ⟨ha, htl⟩ := List.nodup_cons.mp hnd'
                 rw [List.map_cons, List.sum_cons, List.toFinset_cons,
                   Finset.sum_insert (List.mem_toFinset.not.mpr ha), iht htl]
-            rw [h1 (sortedCh X) (hsc_nd X)]; omega
+            rw [h1 (sortedCh X) (hsc_nd X)]
+            ring
           have hc_loop := hloop.2.2.2.2.2.2
           have hc_gap := hgap_s.2.2
           have hcost_eq : (step acc X).cost =
@@ -4520,7 +4534,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
                 (sortedCh X).length (sortedCh X) none st0).cost +
               ((computeNodeGaps stF.mark 0 stF.finished (fun _ => 0)).cost + 2) := by
             simp only [step, hXI, ↓reduceIte, Comp.bind_val', Comp.bind_cost', Comp.emitN_cost, st0, stF]
-          omega
+          first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
         -- Verify all preconditions of `ih` on `(step acc X).val`!
         have hfin_mem_X : ∀ c, c ∈ stF.finished ↔ NH.forest.parent c = some X := fun c =>
           ⟨fun hc => (hloop.1.fin_child c hc).1, fun hp => hloop.2.2.1 c ((hsc_mem X c).mpr hp)⟩
@@ -4544,14 +4558,14 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
                 · exact h
                 · exfalso; apply hne_l; have := ha.2; rw [h, NH.forest.ancestorAt_depth] at this; exact this
               set w := NH.forest.ancestorAt (NH.leaf (stF.rep (NH.leaf x))) (NH.forest.depth (NH.leaf x) + 1)
-              have hdw : NH.forest.depth w = NH.forest.depth (NH.leaf x) + 1 := NH.forest.depth_ancestorAt (by omega)
-              have haw : NH.forest.IsAncestor w (NH.leaf (stF.rep (NH.leaf x))) := NH.forest.isAncestor_ancestorAt (by omega)
+              have hdw : NH.forest.depth w = NH.forest.depth (NH.leaf x) + 1 := NH.forest.depth_ancestorAt (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
+              have haw : NH.forest.IsAncestor w (NH.leaf (stF.rep (NH.leaf x))) := NH.forest.isAncestor_ancestorAt (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
               cases hpw : NH.forest.parent w with
-              | none => have := NH.forest.depth_root w hpw; omega
+              | none => have := NH.forest.depth_root w hpw; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
               | some p =>
                 have hdp := NH.forest.depth_parent w p hpw
                 have hpeq := NH.forest.isAncestor_of_eq_depth
-                  (NH.forest.isAncestor_trans (NH.forest.isAncestor_parent hpw) haw) ha (by omega)
+                  (NH.forest.isAncestor_trans (NH.forest.isAncestor_parent hpw) haw) ha (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
                 exact NH.leaf_is_leaf x w (hpeq ▸ hpw)
             exact hyeq
           · rw [(hloop.2.2.2.2.1 _ hp).2.1]; exact hrl x
@@ -4578,7 +4592,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
               · -- `t` out of range: `computeNodeGaps` only updates indices `< stF.finished.length - 1`, else `0`!
                 have h0_le : ∀ (t0 : ℕ) (ord : List (Fin NH.K)) (g : ℕ → ℝ),
                     (∀ j, 0 ≤ g j) →
-                    (∀ (j : ℕ) (hj : j + 1 < ord.length), stF.mark (ord[j + 1]'hj) ≤ stF.mark (ord[j]'(by omega))) →
+                    (∀ (j : ℕ) (hj : j + 1 < ord.length), stF.mark (ord[j + 1]'hj) ≤ stF.mark (ord[j]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])))) →
                     ∀ k, 0 ≤ (computeNodeGaps stF.mark t0 ord g).val k := by
                   intro t0 ord
                   induction ord generalizing t0 with
@@ -4598,7 +4612,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
                           simp only [List.getElem_cons_zero, List.getElem_cons_succ] at h0
                           linarith
                         · rw [Function.update_of_ne hjt]; exact hg j
-                      · intro j hj; exact hmono (j + 1) (by simp at hj ⊢; omega)
+                      · intro j hj; exact hmono (j + 1) (by simp at hj ⊢; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
                 exact h0_le 0 stF.finished (fun _ => 0) (fun _ => le_refl 0)
                   (fun j hj => (hloop.1.adj_gaps j hj).1) t
             · intro t ht
@@ -4697,9 +4711,9 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
             simp only [Function.update_of_ne hYX]
             refine ⟨hgY.1, hgY.2.1, hgY.2.2.1, hgY.2.2.2.1, ?_, hgY.2.2.2.2.2⟩
             intro t ht
-            have hc1_p : NH.forest.parent ((acc.2.2.2.1 Y)[t]'(by omega)) = some Y := (hgY.2.1 _).mp (List.getElem_mem _)
+            have hc1_p : NH.forest.parent ((acc.2.2.2.1 Y)[t]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))) = some Y := (hgY.2.1 _).mp (List.getElem_mem _)
             have hc2_p : NH.forest.parent ((acc.2.2.2.1 Y)[t + 1]'ht) = some Y := (hgY.2.1 _).mp (List.getElem_mem _)
-            have hne1 : NH.forest.parent ((acc.2.2.2.1 Y)[t]'(by omega)) ≠ some X := by rw [hc1_p]; intro h; exact hYX (Option.some.inj h)
+            have hne1 : NH.forest.parent ((acc.2.2.2.1 Y)[t]'(by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))) ≠ some X := by rw [hc1_p]; intro h; exact hYX (Option.some.inj h)
             have hne2 : NH.forest.parent ((acc.2.2.2.1 Y)[t + 1]'ht) ≠ some X := by rw [hc2_p]; intro h; exact hYX (Option.some.inj h)
             rw [(hloop.2.2.2.2.1 _ hne1).2.1, (hloop.2.2.2.2.1 _ hne2).2.1]
             exact hgY.2.2.2.2.1 t ht
@@ -4709,7 +4723,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
           simp only [Function.update_of_ne hYX]
           exact hzero Y (List.mem_cons_of_mem _ hY)
         have hrec := ih (step acc X).val hrest_nd hunv1 hzero1 hrb1 hrl1 hgood1
-        exact ⟨hrec.1, hrec.2.1, hrec.2.2.1, by have := hrec.2.2.2; omega⟩
+        exact ⟨hrec.1, hrec.2.1, hrec.2.2.1, by have := hrec.2.2.2; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])⟩
       · -- Leaf `X`: `step acc X` is a 1-op no-op and `X` has no children!
         have hXF : NH.isInternal X = false := Bool.eq_false_iff.mpr hXI
         have hstep_val : (step acc X).val = acc := by simp [step, hXF]
@@ -4733,7 +4747,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
           (fun Y hY => hunv Y (List.mem_cons_of_mem _ hY))
           (fun Y hY => hzero Y (List.mem_cons_of_mem _ hY))
           hrb hrl hgood1
-        exact ⟨hrec.1, hrec.2.1, hrec.2.2.1, by have := hrec.2.2.2; omega⟩
+        exact ⟨hrec.1, hrec.2.1, hrec.2.2.1, by have := hrec.2.2.2; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])⟩
   have hall := hfold (List.finRange NH.K) (fun _ => false, provRep, fun _ => 0, fun _ => [], fun _ _ => 0)
     (List.nodup_finRange NH.K) (fun _ _ _ _ => rfl) (fun _ _ => ⟨rfl, fun _ => rfl⟩)
     hprov_below hprov_leaf (fun X hX => absurd (List.mem_finRange X) hX)
@@ -4743,7 +4757,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
     hall.2.1, hall.2.2.1, fun X => (hall.1 X).2.2.2.1, fun X => (hall.1 X).2.2.2.2.1,
     fun X => (hall.1 X).2.2.2.2.2, ?_⟩
   refine hall.2.2.2.trans ?_
-  -- Sum over `List.finRange NH.K` equals `3 * NH.K + 70 * ∑ X, (sortedCh X).length + 35 * ∑ c, (outLight c).length`!
+  -- Sum over `List.finRange NH.K` equals `8 * NH.K + 1 + 70 * treeQueryOverhead * ∑ X, (sortedCh X).length + 35 * ∑ c, (outLight c).length`!
   have hsum_fin : ∀ (f : Fin NH.K → ℕ), ((List.finRange NH.K).map f).sum = ∑ X : Fin NH.K, f X := by
     intro f
     have hfin : (List.finRange NH.K).toFinset = Finset.univ := by ext x; simp [List.mem_finRange]
@@ -4781,7 +4795,7 @@ private theorem runAllChildDFS_spec {phys : Multigraph} {D : StateGraph phys}
       simp only [Finset.mem_filter] at h1 h2; rw [h1.2] at h2; exact hne (Option.some.inj h2.2)
     rw [← Finset.sum_biUnion hpair]
     exact Finset.sum_le_univ_sum_of_nonneg (fun _ => Nat.zero_le _)
-  omega
+  first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
 
 /-- **Lemma 4.5 (`lem:gaps`) Algebraic Bound**: summing per-node tour bounds divided by `nu X`
 gives `≤ 28 * NH.c0 * D.N`. -/
@@ -4954,7 +4968,7 @@ private theorem buildLeafLayout_spec {phys : Multigraph} {D : StateGraph phys}
         leafHi X = leafHi ((childOrder X)[(childOrder X).length - 1]'(by omega)) ∧
         ∀ (t : ℕ) (ht : t + 1 < (childOrder X).length),
           leafHi ((childOrder X)[t]'(by omega)) = leafLo ((childOrder X)[t + 1]'ht)) ∧
-    (buildLeafLayout NH hN childOrder).cost ≤ D.N + 9 * NH.K := by
+    (buildLeafLayout NH hN childOrder).cost ≤ 6 * D.N + 24 * NH.K + 4 := by
   -- Step 1 spec: `leafOfNode`
   set leafOfNode := (Comp.foldlM
     (fun (m : Fin NH.K → Option (Fin D.N)) (x : Fin D.N) =>
@@ -4969,12 +4983,12 @@ private theorem buildLeafLayout_spec {phys : Multigraph} {D : StateGraph phys}
           (Comp.foldlM (fun f y => Comp.emit .arrayWrite (Function.update f (NH.leaf y) (some y))) m xs).val u = m u) := by
       intro xs
       induction xs with
-      | nil => intro m _; exact ⟨(fun _ h => by cases h), fun _ _ => rfl⟩
+      | nil => intro m _; rw [Fold.nil_val]; exact ⟨(fun _ h => by cases h), fun _ _ => rfl⟩
       | cons x rest ih =>
         intro m hnd
         obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
         have hrec := ih (Function.update m (NH.leaf x) (some x)) hrest_nd
-        simp only [Comp.foldlM, Comp.bind_val', Comp.emit_val]
+        simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.emit_val]
         refine ⟨fun y hy => ?_, fun u hu => ?_⟩
         · rcases List.mem_cons.mp hy with rfl | hr
           · rw [hrec.2 (NH.leaf y) (fun z hz heq => hx_not (NH.leaf_inj heq ▸ hz)), Function.update_self]
@@ -5048,10 +5062,11 @@ private theorem buildLeafLayout_spec {phys : Multigraph} {D : StateGraph phys}
     induction ls with
     | nil =>
       intro cnt lp pl _ _
-      exact ⟨by simp [Comp.foldlM], (fun j hj => by cases hj), fun _ _ => rfl, fun _ _ => rfl⟩
+      rw [Fold.nil_val]
+      exact ⟨by simp [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost], (fun j hj => by cases hj), fun _ _ => rfl, fun _ _ => rfl⟩
     | cons u rest ih =>
       intro cnt lp pl hnd hlen
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       cases hlu : leafOfNode u with
       | none =>
         have hxs : (u :: rest).filterMap leafOfNode = rest.filterMap leafOfNode := by simp [hlu]
@@ -5484,11 +5499,11 @@ private theorem buildLeafLayout_spec {phys : Multigraph} {D : StateGraph phys}
       ∀ u, (Comp.foldlM stepInt st ls).val.1 u = loSpec u ∧ (Comp.foldlM stepInt st ls).val.2 u = hiSpec u := by
     intro ls
     induction ls with
-    | nil => intro st _ _ h u; exact h u (by simp)
+    | nil => intro st _ _ h u; rw [Fold.nil_val]; exact h u (by simp)
     | cons u rest ih =>
       intro st hnd hord hnot v
       obtain ⟨hu_not, hrest_nd⟩ := List.nodup_cons.mp hnd
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       apply ih (stepInt st u).val hrest_nd
       · intro a p ha hp hpar'
         have hlt := hord a p (List.mem_cons_of_mem _ ha) (List.mem_cons_of_mem _ hp) hpar'
@@ -5558,21 +5573,23 @@ private theorem buildLeafLayout_spec {phys : Multigraph} {D : StateGraph phys}
   set leafHi := (Comp.foldlM stepInt (fun _ => 0, fun _ => 0) hOrder.reverse).val.2
   have hlo_eq : leafLo = loSpec := funext fun u => (hint_all u).1
   have hhi_eq : leafHi = hiSpec := funext fun u => (hint_all u).2
-  -- Cost bound: `≤ D.N + 9 * NH.K`
-  have hcost : (buildLeafLayout NH hN childOrder).cost ≤ D.N + 9 * NH.K := by
+  -- Cost bound: `≤ 6 * D.N + 24 * NH.K + 4`
+  have hcost : (buildLeafLayout NH hN childOrder).cost ≤ 6 * D.N + 24 * NH.K + 4 := by
     unfold buildLeafLayout
     simp only [Comp.bind_cost', Comp.pure_cost, add_zero]
     have c1 : (Comp.foldlM (fun (m : Fin NH.K → Option (Fin D.N)) (x : Fin D.N) =>
         Comp.emit .arrayWrite (Function.update m (NH.leaf x) (some x)))
-        (fun _ => none) (List.finRange D.N)).cost ≤ D.N := by
+        (fun _ => none) (List.finRange D.N)).cost ≤ 6 * D.N + 1 := by
       have h := Comp.foldlM_cost_le
         (fun (m : Fin NH.K → Option (Fin D.N)) (x : Fin D.N) =>
           Comp.emit .arrayWrite (Function.update m (NH.leaf x) (some x)))
         1 (fun _ _ => by simp) (fun _ => none) (List.finRange D.N)
       simpa [List.length_finRange] using h
-    have c2 : (forestDfsOrder NH.rootOrder childOrder).cost = 2 * NH.K := by
-      rw [hdf.2, ← hhOrder_eq, hhOrder_perm.length_eq, List.length_finRange]
-    have c3 : (Comp.foldlM stepPos (0, fun _ => ⟨0, hN⟩, fun _ => ⟨0, hN⟩) hOrder).cost ≤ 3 * NH.K := by
+    have c2 : (forestDfsOrder NH.rootOrder childOrder).cost ≤ 8 * NH.K + 1 := by
+      have h := hdf.2
+      rw [←hhOrder_eq,hhOrder_perm.length_eq,List.length_finRange] at h
+      exact h
+    have c3 : (Comp.foldlM stepPos (0, fun _ => ⟨0, hN⟩, fun _ => ⟨0, hN⟩) hOrder).cost ≤ 8 * NH.K + 1 := by
       have h := Comp.foldlM_cost_le stepPos 3
         (fun st u => by
           dsimp only [stepPos]
@@ -5583,7 +5600,7 @@ private theorem buildLeafLayout_spec {phys : Multigraph} {D : StateGraph phys}
       rw [hhOrder_perm.length_eq, List.length_finRange] at h; exact h
     have c4 : (reverseComp hOrder).cost = NH.K := by
       simp [reverseComp, hhOrder_perm.length_eq, List.length_finRange]
-    have c5 : (Comp.foldlM stepInt (fun _ => 0, fun _ => 0) (reverseComp hOrder).val).cost ≤ 2 * NH.K := by
+    have c5 : (Comp.foldlM stepInt (fun _ => 0, fun _ => 0) (reverseComp hOrder).val).cost ≤ 7 * NH.K + 1 := by
       have h := Comp.foldlM_cost_le stepInt 2
         (fun st u => by
           dsimp only [stepInt]
@@ -5814,6 +5831,55 @@ private noncomputable def assembleOrderedNormalized {phys : Multigraph} {D : Sta
         leafInterval_leaf := hlay_s.2.2.2.2.1
         leafInterval_children := hlay_s.2.2.2.2.2.1 }
 
+private def childOrderBindWith {α β : Type} (run : Comp α)
+    (next : (a : α) → a=run.val → Comp β) : Comp β :=
+  let rest:=next run.val rfl
+  ⟨rest.val,run.trace++rest.trace⟩
+
+@[simp] private theorem childOrderBindWith_val {α β : Type} (run : Comp α)
+    (next : (a : α) → a=run.val → Comp β) :
+    (childOrderBindWith run next).val=(next run.val rfl).val :=rfl
+
+@[simp] private theorem childOrderBindWith_cost {α β : Type} (run : Comp α)
+    (next : (a : α) → a=run.val → Comp β) :
+    (childOrderBindWith run next).cost=run.cost+(next run.val rfl).cost :=List.length_append
+
+/-- Only the returned DFS and layout tables supply computational fields.
+The reference assembly appears solely in erased equality certificates. -/
+private noncomputable def assembleOrderedNormalizedRetained {phys : Multigraph} {D : StateGraph phys}
+    (NH : NormalizedHierarchy D) (hN : 0<D.N)
+    (dfs : (Fin NH.K → List (Fin NH.K)) × (Fin NH.K → Fin D.N) × (Fin NH.K → ℕ → ℝ))
+    (layout : (Fin D.N → Fin D.N) × (Fin D.N → Fin D.N) × (Fin NH.K → ℕ) × (Fin NH.K → ℕ))
+    (hdfs : dfs=((assembleOrderedNormalized NH hN).childOrder,
+      (assembleOrderedNormalized NH hN).rep,(assembleOrderedNormalized NH hN).gap))
+    (hlayout : layout=((assembleOrderedNormalized NH hN).leafPos,
+      (assembleOrderedNormalized NH hN).posLeaf,(assembleOrderedNormalized NH hN).leafLo,
+      (assembleOrderedNormalized NH hN).leafHi)) : OrderedNormalizedHierarchy D := {
+  toNormalizedHierarchy:=NH
+  childOrder:=dfs.1
+  rep:=dfs.2.1
+  gap:=dfs.2.2
+  leafPos:=layout.1
+  posLeaf:=layout.2.1
+  leafLo:=layout.2.2.1
+  leafHi:=layout.2.2.2
+  childOrder_nodup:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).childOrder_nodup
+  childOrder_mem:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).childOrder_mem
+  childOrder_topo:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).childOrder_topo
+  rep_below:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).rep_below
+  rep_leaf:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).rep_leaf
+  gap_nonneg:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).gap_nonneg
+  gap_certified:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).gap_certified
+  tour_len_le:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).tour_len_le
+  sum_gaps_div_nu_le:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).sum_gaps_div_nu_le
+  leafPos_posLeaf:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).leafPos_posLeaf
+  posLeaf_leafPos:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).posLeaf_leafPos
+  leafInterval_bounds:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).leafInterval_bounds
+  leafInterval_mem:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).leafInterval_mem
+  leafInterval_leaf:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).leafInterval_leaf
+  leafInterval_children:=by cases hdfs;cases hlayout;exact (assembleOrderedNormalized NH hN).leafInterval_children
+}
+
 /-- **Lemma 4.4 (`lem:tour`) & Lemma 4.5 (`lem:gaps`)**:
 Compute topological child orders, final representatives, bidirectional physical gap certificates,
 and the hierarchy-leaf DFS layout in `O(M + N)` ops. -/
@@ -5849,38 +5915,97 @@ noncomputable def orderChildren {phys : Multigraph} {D : StateGraph phys}
         leafInterval_children := fun X => Fin.elim0 (hK0 ▸ X) }
   else
     have hN : 0 < D.N := Nat.pos_of_ne_zero hN0
-    Comp.bind (buildTreeQueries NH.F) fun fIdx =>
-    Comp.bind (buildTreeQueries NH.forest) fun hIdx =>
-    Comp.bind (buildForestChildren NH.F) fun fCh =>
-      let fRoots := (List.finRange D.N).filter (fun x => decide (NH.F.parent x = none))
-    Comp.bind (Comp.emitN .arrayRead D.N fRoots) fun _ =>
-    Comp.bind (forestDfsOrder fRoots fCh) fun fOrder =>
-    Comp.bind (buildPosMap (fun _ => 0) 0 fOrder) fun fPreNat =>
+    childOrderBindWith (buildTreeQueries NH.F) fun fIdx h_fIdx =>
+    childOrderBindWith (buildTreeQueries NH.forest) fun hIdx h_hIdx =>
+    childOrderBindWith (buildForestChildren NH.F) fun fCh h_fCh =>
+    childOrderBindWith (Comp.emitN .arrayRead D.N ((List.finRange D.N).filter (fun x => decide (NH.F.parent x = none)))) fun fRoots h_fRoots =>
+    childOrderBindWith (forestDfsOrder fRoots fCh) fun fOrder h_fOrder =>
+    childOrderBindWith (buildPosMap (fun _ => 0) 0 fOrder) fun fPreNat h_fPreNat =>
       let fPre := mkFPre hN fPreNat
-    Comp.bind (computeFRootDist NH fOrder) fun fRootDist =>
-    Comp.bind (buildForestChildren NH.forest) fun hCh =>
-    Comp.bind (forestDfsOrder NH.rootOrder hCh) fun hOrder =>
-    Comp.bind (reverseComp hOrder) fun revHOrder =>
-    Comp.bind (computeProvRep NH hN hCh revHOrder) fun provRep =>
-    Comp.bind (buildSortedChildren NH fPre provRep) fun sortedCh =>
-    Comp.bind (classifyLightArcs NH hIdx) fun lightArcs =>
-    Comp.bind (buildSortedOutLight NH fPre lightArcs) fun outLight =>
-    Comp.bind (computeCyclicStarts NH fPre provRep lightArcs outLight) fun starts =>
-    Comp.bind (buildOutArrays NH outLight) fun outArrs =>
-    Comp.bind (runAllChildDFS NH fIdx fRootDist sortedCh provRep outArrs.1 outArrs.2 starts.1 starts.2) fun dfsRes =>
-    Comp.bind (buildLeafLayout NH hN dfsRes.1) fun _ =>
-    Comp.pure (assembleOrderedNormalized NH hN)
+    childOrderBindWith (computeFRootDist NH fOrder) fun fRootDist h_fRootDist =>
+    childOrderBindWith (buildForestChildren NH.forest) fun hCh h_hCh =>
+    childOrderBindWith (forestDfsOrder NH.rootOrder hCh) fun hOrder h_hOrder =>
+    childOrderBindWith (reverseComp hOrder) fun revHOrder h_revHOrder =>
+    childOrderBindWith (computeProvRep NH hN hCh revHOrder) fun provRep h_provRep =>
+    childOrderBindWith (buildSortedChildren NH fPre provRep) fun sortedCh h_sortedCh =>
+    childOrderBindWith (classifyLightArcs NH hIdx) fun lightArcs h_lightArcs =>
+    childOrderBindWith (buildSortedOutLight NH fPre lightArcs) fun outLight h_outLight =>
+    childOrderBindWith (computeCyclicStarts NH fPre provRep lightArcs outLight) fun starts h_starts =>
+    childOrderBindWith (buildOutArrays NH outLight) fun outArrs h_outArrs =>
+    childOrderBindWith (runAllChildDFS NH fIdx fRootDist sortedCh provRep outArrs.1 outArrs.2 starts.1 starts.2) fun dfsRes h_dfsRes =>
+    childOrderBindWith (buildLeafLayout NH hN dfsRes.1) fun layout h_layout =>
+    have hdfs : dfsRes=((assembleOrderedNormalized NH hN).childOrder,
+        (assembleOrderedNormalized NH hN).rep,(assembleOrderedNormalized NH hN).gap) :=by
+      subst fIdx hIdx fCh fRoots fOrder fPreNat fRootDist hCh hOrder revHOrder provRep sortedCh lightArcs outLight starts outArrs dfsRes
+      rfl
+    have hlay : layout=((assembleOrderedNormalized NH hN).leafPos,
+        (assembleOrderedNormalized NH hN).posLeaf,(assembleOrderedNormalized NH hN).leafLo,
+        (assembleOrderedNormalized NH hN).leafHi) :=by
+      subst fIdx hIdx fCh fRoots fOrder fPreNat fRootDist hCh hOrder revHOrder provRep sortedCh lightArcs outLight starts outArrs dfsRes layout
+      rfl
+    Comp.pure (assembleOrderedNormalizedRetained NH hN dfsRes layout hdfs hlay)
 
+set_option maxHeartbeats 2000000 in
+/-- Counting-sort and adjacency-copy passes already pay for depth-cache preparation. -/
+theorem orderChildren_cost_ge {phys : Multigraph} {D : StateGraph phys}
+    (NH : NormalizedHierarchy D) : 28*D.N≤(orderChildren NH).cost := by
+  by_cases hN0 : D.N=0
+  · simp only [hN0,Nat.mul_zero,Nat.zero_le]
+  · have hN : 0<D.N := Nat.pos_of_ne_zero hN0
+    have hNK : D.N≤NH.K := by
+      simpa only [Fintype.card_fin] using Fintype.card_le_of_injective NH.leaf NH.leaf_inj
+    unfold orderChildren
+    simp only [hN0, ↓reduceDIte, Comp.bind_cost', childOrderBindWith_cost, Comp.emitN_cost, Comp.pure_cost, add_zero]
+    simp only [Comp.emitN_val]
+    set fIdx := (buildTreeQueries NH.F).val
+    set hIdx := (buildTreeQueries NH.forest).val
+    set fCh := (buildForestChildren NH.F).val
+    set fRoots := (List.finRange D.N).filter (fun x => decide (NH.F.parent x = none))
+    set fOrder := (forestDfsOrder fRoots fCh).val
+    set fPreNat := (buildPosMap (fun _ => 0) 0 fOrder).val
+    set fPre := mkFPre hN fPreNat
+    set fRootDist := (computeFRootDist NH fOrder).val
+    set hCh := (buildForestChildren NH.forest).val
+    set hOrder := (forestDfsOrder NH.rootOrder hCh).val
+    set revHOrder := (reverseComp hOrder).val
+    set provRep := (computeProvRep NH hN hCh revHOrder).val
+    set sortedCh := (buildSortedChildren NH fPre provRep).val
+    set lightArcs := (classifyLightArcs NH hIdx).val
+    set outLight := (buildSortedOutLight NH fPre lightArcs).val
+    set starts := (computeCyclicStarts NH fPre provRep lightArcs outLight).val
+    set outArrs := (buildOutArrays NH outLight).val
+    set dfsRes := (runAllChildDFS NH fIdx fRootDist sortedCh provRep outArrs.1 outArrs.2 starts.1 starts.2).val
+    have hchildren : 5*D.N+7*NH.K≤(buildSortedChildren NH fPre provRep).cost := by
+      unfold buildSortedChildren
+      simp only [Comp.bind_cost',countingSort_cost_eq,List.length_finRange]
+      omega
+    have hout : 5*D.N≤(buildSortedOutLight NH fPre lightArcs).cost := by
+      unfold buildSortedOutLight
+      simp only [Comp.bind_cost',countingSort_cost_eq]
+      omega
+    have hstarts : 5*D.N+5*NH.K≤(computeCyclicStarts NH fPre provRep lightArcs outLight).cost := by
+      unfold computeCyclicStarts
+      simp only [Comp.bind_cost',countingSort_cost_eq]
+      omega
+    have harrays : 2*NH.K≤(buildOutArrays NH outLight).cost := by
+      have h := (buildOutArrays_spec NH outLight).2.2
+      omega
+
+    omega
+
+set_option maxHeartbeats 2000000 in
 /-- **Lemma 4.5 (`lem:gaps`) Cost Bound**: `orderChildren NH` runs in `O(M + N)` ops! -/
-theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
+theorem orderChildren_cost_le_sharp {phys : Multigraph} {D : StateGraph phys}
     (NH : NormalizedHierarchy D) :
-    (orderChildren NH).cost ≤ 6000 * (D.M + D.N) := by
+    (orderChildren NH).cost ≤ 5900 * treeQueryOverhead * (D.M + D.N) := by
+  have hκpos := treeQueryOverhead_pos
   by_cases hN0 : D.N = 0
   · simp [orderChildren, hN0]
   · have hN : 0 < D.N := Nat.pos_of_ne_zero hN0
     have hK2N : NH.K ≤ 2 * D.N := NH.K_le
     unfold orderChildren
-    simp only [hN0, ↓reduceDIte, Comp.bind_cost', Comp.emitN_cost, Comp.pure_cost, add_zero]
+    simp only [hN0, ↓reduceDIte, Comp.bind_cost', childOrderBindWith_cost, Comp.emitN_cost, Comp.pure_cost, add_zero]
+    simp only [Comp.emitN_val]
     set fIdx := (buildTreeQueries NH.F).val
     set hIdx := (buildTreeQueries NH.forest).val
     set fCh := (buildForestChildren NH.F).val
@@ -5900,10 +6025,10 @@ theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
     set outArrs := (buildOutArrays NH outLight).val
     set dfsRes := (runAllChildDFS NH fIdx fRootDist sortedCh provRep outArrs.1 outArrs.2 starts.1 starts.2).val
     -- Individual step cost bounds:
-    have c1 : (buildTreeQueries NH.F).cost ≤ 1100 * (D.N + 1) := buildTreeQueries_cost_le NH.F
-    have c2 : (buildTreeQueries NH.forest).cost ≤ 1100 * (NH.K + 1) := buildTreeQueries_cost_le NH.forest
+    have c1 : (buildTreeQueries NH.F).cost ≤ 1100 * treeQueryOverhead * (D.N + 1) := buildTreeQueries_cost_le NH.F
+    have c2 : (buildTreeQueries NH.forest).cost ≤ 1100 * treeQueryOverhead * (NH.K + 1) := buildTreeQueries_cost_le NH.forest
     have hfCh_s := buildForestChildren_spec NH.F
-    have c3 : (buildForestChildren NH.F).cost ≤ 2 * D.N := hfCh_s.2.2.2
+    have c3 : (buildForestChildren NH.F).cost ≤ 7 * D.N + 1 := hfCh_s.2.2.2
     have hfRoots_nd : fRoots.Nodup := (List.nodup_finRange D.N).filter _
     have hfRoots_mem : ∀ r, r ∈ fRoots ↔ NH.F.parent r = none := fun r => by simp [fRoots, List.mem_finRange]
     have hfFull_s := forestFullOrder_spec NH.F fRoots fCh hfRoots_nd hfRoots_mem hfCh_s.1 hfCh_s.2.1
@@ -5913,42 +6038,42 @@ theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
     have hfOrder_nd : fOrder.Nodup := hfOrder_eq ▸ hfFull_s.1
     have hfOrder_par : ∀ x p, NH.F.parent x = some p → fOrder.idxOf p < fOrder.idxOf x :=
       hfOrder_eq ▸ hfFull_s.2.2.2
-    have c4 : (forestDfsOrder fRoots fCh).cost ≤ 2 * D.N := by
-      rw [hfDfs_s.2, ← hfOrder_eq, hfOrder_perm.length_eq, List.length_finRange]
+    have c4 : (forestDfsOrder fRoots fCh).cost ≤ 8 * D.N + 1 := by
+      simpa only [← hfOrder_eq, hfOrder_perm.length_eq, List.length_finRange] using hfDfs_s.2
     have c5 : (buildPosMap (fun _ => 0) 0 fOrder).cost ≤ D.N := by
       rw [(buildPosMap_spec _ _ _ hfOrder_nd).2.2, hfOrder_perm.length_eq, List.length_finRange]
     have hfRD_s := computeFRootDist_spec NH fOrder hfOrder_perm hfOrder_par
-    have c6 : (computeFRootDist NH fOrder).cost ≤ 3 * D.N := hfRD_s.2
+    have c6 : (computeFRootDist NH fOrder).cost ≤ 8 * D.N + 1 := hfRD_s.2
     have hhCh_s := buildForestChildren_spec NH.forest
-    have c7 : (buildForestChildren NH.forest).cost ≤ 2 * NH.K := hhCh_s.2.2.2
+    have c7 : (buildForestChildren NH.forest).cost ≤ 7 * NH.K + 1 := hhCh_s.2.2.2
     have hhFull_s := forestFullOrder_spec NH.forest NH.rootOrder hCh
       NH.rootOrder_nodup NH.rootOrder_mem hhCh_s.1 hhCh_s.2.1
     have hhDfs_s := forestDfsOrder_spec NH.rootOrder hCh
     have hhOrder_eq : hOrder = forestFullOrder NH.rootOrder hCh := hhDfs_s.1
     have hhOrder_perm : hOrder.Perm (List.finRange NH.K) := hhOrder_eq ▸ hhFull_s.2.1
-    have c8 : (forestDfsOrder NH.rootOrder hCh).cost ≤ 2 * NH.K := by
-      rw [hhDfs_s.2, ← hhOrder_eq, hhOrder_perm.length_eq, List.length_finRange]
+    have c8 : (forestDfsOrder NH.rootOrder hCh).cost ≤ 8 * NH.K + 1 := by
+      simpa only [← hhOrder_eq, hhOrder_perm.length_eq, List.length_finRange] using hhDfs_s.2
     have c9 : (reverseComp hOrder).cost = NH.K := by
       simp [reverseComp, hhOrder_perm.length_eq, List.length_finRange]
     have hrevH_eq : revHOrder = hOrder.reverse := rfl
     have hprov_s := computeProvRep_spec NH hN hCh hhCh_s.2.1 hOrder hhOrder_perm (hhOrder_eq ▸ hhFull_s.2.2.2)
-    have c10 : (computeProvRep NH hN hCh revHOrder).cost ≤ D.N + 2 * NH.K := by
+    have c10 : (computeProvRep NH hN hCh revHOrder).cost ≤ 6 * D.N + 7 * NH.K + 2 := by
       rw [hrevH_eq]; exact hprov_s.2.2
     have hsc_s := buildSortedChildren_spec NH fPre provRep
-    have c11 : (buildSortedChildren NH fPre provRep).cost ≤ 10 * NH.K + 7 * D.N := hsc_s.2.2.2
+    have c11 : (buildSortedChildren NH fPre provRep).cost ≤ 15 * NH.K + 7 * D.N + 1 := hsc_s.2.2.2
     have hla_s := classifyLightArcs_spec NH hIdx
     have hla_len : lightArcs.length ≤ D.M := hla_s.1
-    have c12 : (classifyLightArcs NH hIdx).cost ≤ 55 * D.M := hla_s.2.2.2.2
+    have c12 : (classifyLightArcs NH hIdx).cost ≤ (55 * treeQueryOverhead + 5) * D.M + 1 := hla_s.2.2.2.2
     have hol_s := buildSortedOutLight_spec NH fPre lightArcs
-    have c13 : (buildSortedOutLight NH fPre lightArcs).cost ≤ 10 * D.M + 7 * D.N := by
-      have := hol_s.2.2.2; omega
+    have c13 : (buildSortedOutLight NH fPre lightArcs).cost ≤ 15 * D.M + 7 * D.N + 1 := by
+      have := hol_s.2.2.2; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     have hst_s := computeCyclicStarts_spec NH fPre provRep lightArcs hla_s.2.1 outLight
       hol_s.1 hol_s.2.1 hol_s.2.2.1
-    have c14 : (computeCyclicStarts NH fPre provRep lightArcs outLight).cost ≤ 30 * NH.K + 55 * D.M + 10 * D.N := by
-      have := hst_s.2.2; omega
+    have c14 : (computeCyclicStarts NH fPre provRep lightArcs outLight).cost ≤ 60 * NH.K + 85 * D.M + 10 * D.N + 4 := by
+      have := hst_s.2.2; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     have hoa_s := buildOutArrays_spec NH outLight
-    have c15 : (buildOutArrays NH outLight).cost ≤ 2 * NH.K + D.M := by
-      have := hoa_s.2.2; rw [hol_s.2.2.1] at this; omega
+    have c15 : (buildOutArrays NH outLight).cost ≤ 7 * NH.K + D.M + 1 := by
+      have := hoa_s.2.2; rw [hol_s.2.2.1] at this; first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     -- Subtree interval property for `runAllChildDFS_spec`:
     have hfPre_val : ∀ x : Fin D.N, (fPre x).val = fOrder.idxOf x := by
       intro x
@@ -5958,7 +6083,7 @@ theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
       have hnat : fPreNat x = fOrder.idxOf x := by
         have h := (buildPosMap_spec (fun _ => 0) 0 fOrder hfOrder_nd).1 (fOrder.idxOf x) hlt
         rw [List.getElem_idxOf hlt, zero_add] at h; exact h
-      dsimp only [fPre, mkFPre]; rw [hnat]; simp [show fOrder.idxOf x < D.N by omega]
+      dsimp only [fPre, mkFPre]; rw [hnat]; simp [show fOrder.idxOf x < D.N by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])]
     have hsub_int : ∀ z : Fin D.N, ∃ lo hi : ℕ, ∀ x : Fin D.N,
         NH.F.IsAncestor z x ↔ lo ≤ (fPre x).val ∧ (fPre x).val < hi := by
       intro z
@@ -5967,7 +6092,7 @@ theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
       refine ⟨pre.length, pre.length + (forestSubtreeOrder fCh D.N z).length, fun x => ?_⟩
       rw [hfPre_val x]
       have hmem_sub : x ∈ forestSubtreeOrder fCh D.N z ↔ NH.F.IsAncestor z x :=
-        forestSubtreeOrder_mem NH.F fCh hfCh_s.2.1 D.N z x (by omega)
+        forestSubtreeOrder_mem NH.F fCh hfCh_s.2.1 D.N z x (by first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos]))
       constructor
       · intro ha; exact idxOf_eq_of_slice heq hfOrder_nd x (hmem_sub.mpr ha)
       · rintro ⟨h1, h2⟩
@@ -6011,35 +6136,37 @@ theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
         _ = NH.K := by simp
     have hfRD_eq : fRootDist = fRootDistSpec NH := hfRD_s.1
     have c16 : (runAllChildDFS NH fIdx fRootDist sortedCh provRep outArrs.1 outArrs.2 starts.1 starts.2).cost ≤
-        73 * NH.K + 35 * D.M := by
+        78 * treeQueryOverhead * NH.K + 35 * treeQueryOverhead * D.M + 1 := by
       have h1 := hdfs_s.2.2.2.2.2.2.2.2
       rw [← hfRD_eq, hol_s.2.2.1] at h1
-      omega
+      first | omega | (simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at *; omega) | (set_option maxHeartbeats 20000 in nlinarith [treeQueryOverhead_pos])
     have hch_nd : ∀ X, (dfsRes.1 X).Nodup := by
       dsimp only [dfsRes]; rw [hfRD_eq]; exact hdfs_s.1
     have hch_mem : ∀ X c, c ∈ dfsRes.1 X ↔ NH.forest.parent c = some X := by
       dsimp only [dfsRes]; rw [hfRD_eq]; exact hdfs_s.2.1
-    have c17 : (buildLeafLayout NH hN dfsRes.1).cost ≤ D.N + 9 * NH.K :=
+    have c17 : (buildLeafLayout NH hN dfsRes.1).cost ≤ 6 * D.N + 24 * NH.K + 4 :=
       (buildLeafLayout_spec NH hN dfsRes.1 hch_nd hch_mem).2.2.2.2.2.2
-    change (buildTreeQueries NH.F).cost +
-      ((buildTreeQueries NH.forest).cost +
-      ((buildForestChildren NH.F).cost +
-      (D.N +
-      ((forestDfsOrder fRoots fCh).cost +
-      ((buildPosMap (fun _ => 0) 0 fOrder).cost +
-      ((computeFRootDist NH fOrder).cost +
-      ((buildForestChildren NH.forest).cost +
-      ((forestDfsOrder NH.rootOrder hCh).cost +
-      ((reverseComp hOrder).cost +
-      ((computeProvRep NH hN hCh revHOrder).cost +
-      ((buildSortedChildren NH fPre provRep).cost +
-      ((classifyLightArcs NH hIdx).cost +
-      ((buildSortedOutLight NH fPre lightArcs).cost +
-      ((computeCyclicStarts NH fPre provRep lightArcs outLight).cost +
-      ((buildOutArrays NH outLight).cost +
-      ((runAllChildDFS NH fIdx fRootDist sortedCh provRep outArrs.1 outArrs.2 starts.1 starts.2).cost +
-      (buildLeafLayout NH hN dfsRes.1).cost)))))))))))))))) ≤ _
-    linarith only [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, hK2N, hN]
+
+    have hκK : treeQueryOverhead * NH.K ≤ 2*(treeQueryOverhead*D.N) := by
+      calc treeQueryOverhead * NH.K ≤ treeQueryOverhead * (2*D.N) := Nat.mul_le_mul_left _ hK2N
+           _ = 2*(treeQueryOverhead*D.N) := by ring
+    have hκN : treeQueryOverhead ≤ treeQueryOverhead * D.N := by
+      simpa only [Nat.mul_one] using Nat.mul_le_mul_left treeQueryOverhead hN
+    have hκten : 10 ≤ treeQueryOverhead := by norm_num [treeQueryOverhead]
+    have hNscale : 10 * D.N ≤ treeQueryOverhead * D.N :=
+      Nat.mul_le_mul_right D.N hκten
+    have hMscale : 10 * D.M ≤ treeQueryOverhead * D.M :=
+      Nat.mul_le_mul_right D.M hκten
+    clear * - c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 c16 c17 hK2N hκK hκN hNscale hMscale
+    simp only [Nat.mul_add,Nat.add_mul,Nat.mul_one,Nat.mul_assoc] at c1 c2 c12 c16 ⊢
+    omega
+
+/-- Public bound with room for the two returned forest-depth caches. -/
+theorem orderChildren_cost_le {phys : Multigraph} {D : StateGraph phys}
+    (NH : NormalizedHierarchy D) :
+    (orderChildren NH).cost ≤ 6000 * treeQueryOverhead * (D.M+D.N) := by
+  apply (orderChildren_cost_le_sharp NH).trans
+  simpa only [Nat.mul_assoc] using Nat.mul_le_mul_right (treeQueryOverhead*(D.M+D.N)) (show 5900≤6000 by omega)
 
 end SSSP.Evaluation
 

@@ -1,6 +1,20 @@
-import SSSP.Routing.BandQuotients
-import SSSP.Routing.PrunedDijkstra
+import SSSP.Routing.StoredPartitionGeometry
+import SSSP.Routing.StoredSamplingParameterCost
+import SSSP.Routing.StoredSamplingComposition
+import SSSP.Primitives.PreparedUniformRange
+import SSSP.Routing.StoredSampleQuotientReference
+import SSSP.Routing.StoredSamplePreprocessingCost
+import SSSP.Routing.StoredSamplePaperGraph
+import SSSP.Routing.StoredSampleRecords
+import SSSP.Routing.StoredInputPrefix
+import SSSP.Routing.StoredConcatTables
+import SSSP.Routing.StoredScaledRoutingGraph
 import SSSP.Routing.CriticalEdges
+import SSSP.Routing.StoredRandomRows
+import SSSP.Routing.StoredDependentRandomRows
+import SSSP.Primitives.StoredSequentialRows
+import SSSP.Primitives.StoredForestRows
+import SSSP.Primitives.DependentTableValues
 import SSSP.Model.Asymptotics
 import Mathlib.Tactic
 
@@ -16,539 +30,28 @@ upper bound `d_S(x, y) ≤ Z`, conditional expectation
 -/
 
 set_option autoImplicit false
+set_option backward.isDefEq.respectTransparency false
+set_option maxRecDepth 10000
+set_option maxHeartbeats 2400000
 
 namespace SSSP.Routing
+
+private theorem sample_query_overhead_nat (n : ℕ) : n ≤ SSSP.Primitives.treeQueryOverhead * n := by
+  simpa only [one_mul] using Nat.mul_le_mul_right n SSSP.Primitives.treeQueryOverhead_pos
+
+private theorem sample_query_overhead_enn (x : ENNReal) : x ≤ (SSSP.Primitives.treeQueryOverhead : ENNReal) * x := by
+  have h : (1 : ENNReal) ≤ (SSSP.Primitives.treeQueryOverhead : ENNReal) := by exact_mod_cast SSSP.Primitives.treeQueryOverhead_pos
+  simpa only [one_mul] using mul_le_mul_of_nonneg_right h zero_le
 
 open SSSP.Model SSSP.Primitives
 open scoped Classical
 
 /-! ## Section 7: Algorithm 5 (`estimateSample`) and Lemma 6.7 (`lem:estimate`) -/
 
-/-! ### 7A. Monotone Contraction Sweep for All Band Quotients -/
+/-! ### 7A. Proof reference for the monotone contraction sweep -/
 
-/-- State carried across the monotone band contraction sweep. -/
-private structure SweepState (t : ℕ) where
-  uf : SmallLargeUF t
-  remForest : List (Fin t × Fin t)
-  remSorted : List (Fin t × Fin t)
-
-/-- Invariant of the monotone contraction sweep after processing `k` bands. -/
-private structure SweepInv {t : ℕ} (S : SampleGraph t)
-    (sortedEdges forestEdges : List (Fin t × Fin t))
-    (anchors : List ℝ) (k : ℕ) (hk : k ≤ anchors.length) (st : SweepState t) : Prop where
-  sl : SLInv (if h0 : k = 0 then ∅
-    else (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-      (fun e => (TParam t : ℝ) ^ 2 * S.w e < anchors[k - 1]'(by omega))) st.uf
-  remF_sort : st.remForest.Pairwise (fun p q => S.w s(p.1, p.2) ≤ S.w s(q.1, q.2))
-  remF_union :
-    (if h0 : k = 0 then ∅
-      else (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-        (fun e => (TParam t : ℝ) ^ 2 * S.w e < anchors[k - 1]'(by omega))) ∪
-    (st.remForest.map fun p => s(p.1, p.2)).toFinset =
-    (forestEdges.map fun p => s(p.1, p.2)).toFinset
-  remS_eq : st.remSorted =
-    if h0 : k = 0 then sortedEdges
-    else sortedEdges.filter (fun p => decide (anchors[k - 1]'(by omega) ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2)))
-  remS_sort : st.remSorted.Pairwise (fun p q => S.w s(p.1, p.2) ≤ S.w s(q.1, q.2))
-
-private theorem two_pow_two_clog_eq_TParam_sq (t : ℕ) :
-    (2 : ℝ) ^ (2 * Nat.clog 2 (4 * t)) = (TParam t : ℝ) ^ 2 := by
-  unfold TParam
-  push_cast
-  rw [← pow_mul, mul_comm]
-
-private theorem two_clog_four_t_le {t : ℕ} (ht : 2 ≤ t) :
-    2 * Nat.clog 2 (4 * t) ≤ 4 * uParam t := by
-  have hu2 : 2 ≤ uParam t := uParam_ge_two ht
-  have hpow : t + 2 ≤ 2 ^ uParam t := Nat.le_pow_clog (by norm_num) (t + 2)
-  have h4t : 4 * t ≤ 2 ^ (uParam t + 2) := by
-    rw [pow_add]; norm_num; omega
-  have hclog : Nat.clog 2 (4 * t) ≤ uParam t + 2 := Nat.clog_le_of_le_pow h4t
-  omega
-
-private structure SweepRes {t : ℕ} (S : SampleGraph t) (anchors : List ℝ) (k : ℕ) where
-  qds : ∀ b : Fin anchors.length, b.val < k → QuotientData S anchors[b.val]
-  state : SweepState t
-
-/-- Single band step of the monotone contraction sweep (non-recursive so Lean elaborates fast!). -/
-private noncomputable def buildQuotientsStep {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (sortedEdges : List (Fin t × Fin t))
-    (hperm_s : sortedEdges.Perm S.edgeList)
-    (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
-    (hstep : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1])
-    (forestEdges : List (Fin t × Fin t))
-    (hf_light : ∀ (W : ℝ) (x y : Fin t),
-      SubReachable (S.E.filter fun e => S.w e < W) x y ↔
-      SubReachable ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter fun e => S.w e < W) x y)
-    (k : ℕ) (hk : k + 1 ≤ anchors.length)
-    (prev : SweepRes S anchors k)
-    (hprev : SweepInv S sortedEdges forestEdges anchors k (by omega) prev.state) :
-    Comp { r : SweepRes S anchors (k + 1) // SweepInv S sortedEdges forestEdges anchors (k + 1) hk r.state } := by
-  let t2Exp := 2 * Nat.clog 2 (4 * t)
-  have hT2_eq : (2 : ℝ) ^ t2Exp = (TParam t : ℝ) ^ 2 := two_pow_two_clog_eq_TParam_sq t
-  have hT2_pos : (0 : ℝ) < (TParam t : ℝ) ^ 2 := by
-    have hT : 4 * t ≤ TParam t := TParam_ge
-    have : (0 : ℝ) < (TParam t : ℝ) := by exact_mod_cast (show 0 < TParam t by omega)
-    positivity
-  let a := anchors[k]'(by omega)
-  have ha : 0 < a := hpos a (List.getElem_mem (by omega))
-  let c1Comp := contractBelow S.w t2Exp a prev.state.uf prev.state.remForest
-  let c1 := c1Comp.val
-  let c2Comp := dropBelow S.w t2Exp a prev.state.remSorted
-  let c2 := c2Comp.val
-  let upComp := Comp.doubleReal t2Exp a
-  let up := upComp.val
-  let winComp := takeUpTo S.w up c2
-  let win := winComp.val
-  have hprev_lt_a : ∀ (h0 : k ≠ 0), anchors[k - 1]'(by omega) ≤ a := by
-    intro h0
-    have hst := hstep (k - 1) (by omega)
-    have hidx : (k - 1) + 1 = k := by omega
-    have hT1 : (1 : ℝ) ≤ (TParam t : ℝ) := by
-      have := TParam_ge (t := t); exact_mod_cast (show 1 ≤ TParam t by omega)
-    have hap : 0 < anchors[k - 1]'(by omega) := hpos _ (List.getElem_mem (by omega))
-    have hle1 : anchors[k - 1]'(by omega) ≤ (TParam t : ℝ) * anchors[k - 1]'(by omega) := by nlinarith
-    have hle2 : (TParam t : ℝ) * anchors[k - 1]'(by omega) ≤ a := by simpa [a, hidx] using hst
-    exact hle1.trans hle2
-  let Eprev : Finset (Sym2 (Fin t)) :=
-    if h0 : k = 0 then ∅
-    else (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-      (fun e => (TParam t : ℝ) ^ 2 * S.w e < anchors[k - 1]'(by omega))
-  have hEprev_lt : ∀ e ∈ Eprev, (2 : ℝ) ^ t2Exp * S.w e < a := by
-    intro e he; rw [hT2_eq]
-    by_cases h0 : k = 0
-    · simp [Eprev, h0] at he
-    · simp only [Eprev, h0, ↓reduceDIte, Finset.mem_filter] at he
-      exact lt_of_lt_of_le he.2 (hprev_lt_a h0)
-  have hc1 := contractBelow_spec S.w t2Exp a prev.state.remForest Eprev prev.state.uf
-    hprev.sl hEprev_lt hprev.remF_sort
-  have hfilt_F : (Eprev ∪ (prev.state.remForest.map fun p => s(p.1, p.2)).toFinset).filter
-      (fun e => (2 : ℝ) ^ t2Exp * S.w e < a) =
-      (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-        (fun e => (TParam t : ℝ) ^ 2 * S.w e < a) := by
-    rw [hprev.remF_union]; ext e; simp [hT2_eq]
-  have huf_sl : SLInv ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-      (fun e => (TParam t : ℝ) ^ 2 * S.w e < a)) c1.1 := by
-    rw [← hfilt_F]; exact hc1.1
-  have huf_equiv : ∀ x y, c1.1.comp x = c1.1.comp y ↔
-      SubReachable (S.E.filter fun e => S.w e < a / (TParam t : ℝ) ^ 2) x y := by
-    intro x y
-    rw [huf_sl.equiv_reach, hf_light (a / (TParam t : ℝ) ^ 2) x y]
-    have hset : ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-          fun e => (TParam t : ℝ) ^ 2 * S.w e < a) =
-        ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-          fun e => S.w e < a / (TParam t : ℝ) ^ 2) := by
-      ext e; simp only [Finset.mem_filter, and_congr_right_iff]
-      intro _; rw [lt_div_iff₀ hT2_pos, mul_comm]
-    rw [hset]
-  have hc2 := dropBelow_spec S.w t2Exp a prev.state.remSorted hprev.remS_sort
-  have hc2_eq : c2 = sortedEdges.filter (fun p => decide (a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2))) := by
-    change (dropBelow S.w t2Exp a prev.state.remSorted).val = _
-    rw [hc2.1, hprev.remS_eq]
-    by_cases h0 : k = 0
-    · simp only [h0, ↓reduceDIte]; congr 1; funext p; simp [hT2_eq]
-    · simp only [h0, ↓reduceDIte, List.filter_filter]; congr 1; funext p; rw [hT2_eq]
-      have hle := hprev_lt_a h0
-      by_cases ha_le : a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2)
-      · have hp_le : anchors[k - 1]'(by omega) ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2) := hle.trans ha_le
-        simp [ha_le, hp_le]
-      · simp [ha_le]
-  have hwin_spec := takeUpTo_spec S.w up c2 hc2.2.1
-  have hup_eq : up = (TParam t : ℝ) ^ 2 * a := by
-    change (Comp.doubleReal t2Exp a).val = _; rw [Comp.doubleReal_val, hT2_eq]
-  have hwin_eq : win = sortedEdges.filter (fun p =>
-      decide (a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2) ∧ S.w s(p.1, p.2) ≤ (TParam t : ℝ) ^ 2 * a)) := by
-    change (takeUpTo S.w up c2).val = _
-    rw [hwin_spec.1, hc2_eq, hup_eq, List.filter_filter]
-    congr 1; funext p
-    by_cases h1' : a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2) <;>
-      by_cases h2' : S.w s(p.1, p.2) ≤ (TParam t : ℝ) ^ 2 * a <;> simp [h1', h2']
-  have hwin_nodup : (win.map fun p => s(p.1, p.2)).Nodup := by
-    have hsub : win.Sublist sortedEdges := hwin_eq ▸ List.filter_sublist
-    exact ((hperm_s.map _).nodup_iff.mpr S.edgeList_nodup).sublist (hsub.map _)
-  have hwin_iff : ∀ e : Sym2 (Fin t),
-      (∃ p ∈ win, s(p.1, p.2) = e) ↔
-      e ∈ S.E ∧ a / (TParam t : ℝ) ^ 2 ≤ S.w e ∧ S.w e ≤ (TParam t : ℝ) ^ 2 * a := by
-    intro e; rw [hwin_eq, S.mem_E_iff]
-    constructor
-    · rintro ⟨p, hp, rfl⟩
-      simp only [List.mem_filter, decide_eq_true_eq] at hp
-      refine ⟨⟨p, hperm_s.subset hp.1, rfl⟩, ?_, hp.2.2⟩
-      rw [div_le_iff₀ hT2_pos, mul_comm]; exact hp.2.1
-    · rintro ⟨⟨p, hp, rfl⟩, hlo, hhi⟩
-      refine ⟨p, ?_, rfl⟩
-      simp only [List.mem_filter, decide_eq_true_eq]
-      refine ⟨hperm_s.symm.subset hp, ?_, hhi⟩
-      rw [div_le_iff₀ hT2_pos, mul_comm] at hlo; exact hlo
-  let qdComp := buildQuotientAt S a ha c1.1 huf_equiv win hwin_nodup hwin_iff
-  let qd := qdComp.val
-  have hinv_next : SweepInv S sortedEdges forestEdges anchors (k + 1) hk ⟨c1.1, c1.2, c2⟩ := by
-    refine ⟨by simpa [a] using huf_sl, hc1.2.2.1, ?_, by simpa [a] using hc2_eq, hc2.2.1⟩
-    simp only [Nat.succ_ne_zero, ↓reduceDIte, Nat.add_sub_cancel]
-    have h2 : (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-          (fun e => (TParam t : ℝ) ^ 2 * S.w e < a) ∪ (c1.2.map fun p => s(p.1, p.2)).toFinset =
-        (forestEdges.map fun p => s(p.1, p.2)).toFinset := by
-      have hun := hc1.2.2.2.1
-      ext e; simp only [Finset.mem_union, Finset.mem_filter]
-      constructor
-      · rintro (⟨h, _⟩ | hr)
-        · exact h
-        · have hmem : e ∈ Eprev ∪ (prev.state.remForest.map fun p => s(p.1, p.2)).toFinset := by
-            rw [hun]; exact Finset.mem_union_right _ hr
-          rwa [hprev.remF_union] at hmem
-      · intro h
-        by_cases hlt : (TParam t : ℝ) ^ 2 * S.w e < a
-        · exact Or.inl ⟨h, hlt⟩
-        · right
-          have hmem : e ∈ Eprev ∪ (prev.state.remForest.map fun p => s(p.1, p.2)).toFinset := by
-            rwa [hprev.remF_union]
-          rw [hun] at hmem
-          rcases Finset.mem_union.mp hmem with hf | hr
-          · exfalso; have hlt' := (Finset.mem_filter.mp hf).2; rw [hT2_eq] at hlt'; exact hlt hlt'
-          · exact hr
-    simpa [a] using h2
-  exact
-    Comp.bind c1Comp fun _ =>
-    Comp.bind c2Comp fun _ =>
-    Comp.bind upComp fun _ =>
-    Comp.bind winComp fun _ =>
-    Comp.bind qdComp fun _ =>
-      Comp.pure ⟨⟨fun b hb =>
-          if hlt : b.val < k then prev.qds b hlt
-          else
-            have hq_eq : anchors[k]'(by omega) = anchors[b.val]'b.isLt := by
-              congr 1; omega
-            cast (by dsimp only [a]; rw [hq_eq]) qd,
-        ⟨c1.1, c1.2, c2⟩⟩, hinv_next⟩
-
-private theorem buildQuotientsStep_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (sortedEdges : List (Fin t × Fin t))
-    (hperm_s : sortedEdges.Perm S.edgeList)
-    (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
-    (hstep : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1])
-    (forestEdges : List (Fin t × Fin t))
-    (hf_light : ∀ (W : ℝ) (x y : Fin t),
-      SubReachable (S.E.filter fun e => S.w e < W) x y ↔
-      SubReachable ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter fun e => S.w e < W) x y)
-    (k : ℕ) (hk : k + 1 ≤ anchors.length)
-    (prev : SweepRes S anchors k)
-    (hprev : SweepInv S sortedEdges forestEdges anchors k (by omega) prev.state) :
-    let t2Exp := 2 * Nat.clog 2 (4 * t)
-    let a := anchors[k]'(by omega)
-    let res := buildQuotientsStep ht S sortedEdges hperm_s anchors hpos hstep forestEdges hf_light k hk prev hprev
-    res.cost + 2 * slPotential res.val.1.state.uf +
-      (t2Exp + 8) * res.val.1.state.remForest.length +
-      (t2Exp + 1) * res.val.1.state.remSorted.length ≤
-    2 * slPotential prev.state.uf +
-      (t2Exp + 8) * prev.state.remForest.length +
-      (t2Exp + 1) * prev.state.remSorted.length +
-      (3 * t2Exp + 3) +
-      21 * (S.E.filter fun e => a / (TParam t : ℝ) ^ 2 ≤ S.w e ∧ S.w e ≤ (TParam t : ℝ) ^ 2 * a).card := by
-  dsimp only
-  set t2Exp := 2 * Nat.clog 2 (4 * t)
-  set a := anchors[k]'(by omega)
-  have hT2_eq : (2 : ℝ) ^ t2Exp = (TParam t : ℝ) ^ 2 := two_pow_two_clog_eq_TParam_sq t
-  have hT2_pos : (0 : ℝ) < (TParam t : ℝ) ^ 2 := by
-    have hT : 4 * t ≤ TParam t := TParam_ge
-    have : (0 : ℝ) < (TParam t : ℝ) := by exact_mod_cast (show 0 < TParam t by omega)
-    positivity
-  have hprev_lt_a : ∀ (h0 : k ≠ 0), anchors[k - 1]'(by omega) ≤ a := by
-    intro h0
-    have hst := hstep (k - 1) (by omega)
-    have hidx : (k - 1) + 1 = k := by omega
-    have hT1 : (1 : ℝ) ≤ (TParam t : ℝ) := by
-      have := TParam_ge (t := t); exact_mod_cast (show 1 ≤ TParam t by omega)
-    have hap : 0 < anchors[k - 1]'(by omega) := hpos _ (List.getElem_mem (by omega))
-    have hle1 : anchors[k - 1]'(by omega) ≤ (TParam t : ℝ) * anchors[k - 1]'(by omega) := by nlinarith
-    have hle2 : (TParam t : ℝ) * anchors[k - 1]'(by omega) ≤ a := by simpa [a, hidx] using hst
-    exact hle1.trans hle2
-  let Eprev : Finset (Sym2 (Fin t)) :=
-    if h0 : k = 0 then ∅
-    else (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-      (fun e => (TParam t : ℝ) ^ 2 * S.w e < anchors[k - 1]'(by omega))
-  have hEprev_lt : ∀ e ∈ Eprev, (2 : ℝ) ^ t2Exp * S.w e < a := by
-    intro e he; rw [hT2_eq]
-    by_cases h0 : k = 0
-    · simp [Eprev, h0] at he
-    · simp only [Eprev, h0, ↓reduceDIte, Finset.mem_filter] at he
-      exact lt_of_lt_of_le he.2 (hprev_lt_a h0)
-  have hc1_all := contractBelow_spec S.w t2Exp a prev.state.remForest Eprev prev.state.uf
-    hprev.sl hEprev_lt hprev.remF_sort
-  have hc1 := hc1_all.2.2.2.2.2
-  have hc2 := dropBelow_spec S.w t2Exp a prev.state.remSorted hprev.remS_sort
-  set c1 := (contractBelow S.w t2Exp a prev.state.uf prev.state.remForest).val
-  set c2 := (dropBelow S.w t2Exp a prev.state.remSorted).val
-  set up := (Comp.doubleReal t2Exp a).val
-  have hwin_sp := takeUpTo_spec S.w up c2 hc2.2.1
-  set win := (takeUpTo S.w up c2).val
-  have hup_eq : up = (TParam t : ℝ) ^ 2 * a := by
-    change (Comp.doubleReal t2Exp a).val = _; rw [Comp.doubleReal_val, hT2_eq]
-  have hc2_eq : c2 = sortedEdges.filter (fun p => decide (a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2))) := by
-    have h1 := hc2.1; rw [hprev.remS_eq] at h1
-    by_cases h0 : k = 0
-    · simp only [h0, ↓reduceDIte] at h1; rw [h1]; congr 1; funext p; simp [hT2_eq]
-    · simp only [h0, ↓reduceDIte, List.filter_filter] at h1
-      rw [h1]; congr 1; funext p; rw [hT2_eq]
-      have hle := hprev_lt_a h0
-      by_cases ha_le : a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2)
-      · have hp_le : anchors[k - 1]'(by omega) ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2) := hle.trans ha_le
-        simp [ha_le, hp_le]
-      · simp [ha_le]
-  have hwin_eq : win = sortedEdges.filter (fun p =>
-      decide (a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2) ∧ S.w s(p.1, p.2) ≤ (TParam t : ℝ) ^ 2 * a)) := by
-    have h1 := hwin_sp.1; rw [hc2_eq, hup_eq, List.filter_filter] at h1
-    rw [h1]; congr 1; funext p
-    by_cases h1' : a ≤ (TParam t : ℝ) ^ 2 * S.w s(p.1, p.2) <;>
-      by_cases h2' : S.w s(p.1, p.2) ≤ (TParam t : ℝ) ^ 2 * a <;> simp [h1', h2']
-  have hwin_nodup : (win.map fun p => s(p.1, p.2)).Nodup := by
-    have hsub : win.Sublist sortedEdges := hwin_eq ▸ List.filter_sublist
-    exact ((hperm_s.map _).nodup_iff.mpr S.edgeList_nodup).sublist (hsub.map _)
-  have hwin_iff : ∀ e : Sym2 (Fin t),
-      (∃ p ∈ win, s(p.1, p.2) = e) ↔
-      e ∈ S.E ∧ a / (TParam t : ℝ) ^ 2 ≤ S.w e ∧ S.w e ≤ (TParam t : ℝ) ^ 2 * a := by
-    intro e; rw [hwin_eq, S.mem_E_iff]
-    constructor
-    · rintro ⟨p, hp, rfl⟩
-      simp only [List.mem_filter, decide_eq_true_eq] at hp
-      refine ⟨⟨p, hperm_s.subset hp.1, rfl⟩, ?_, hp.2.2⟩
-      rw [div_le_iff₀ hT2_pos, mul_comm]; exact hp.2.1
-    · rintro ⟨⟨p, hp, rfl⟩, hlo, hhi⟩
-      refine ⟨p, ?_, rfl⟩
-      simp only [List.mem_filter, decide_eq_true_eq]
-      refine ⟨hperm_s.symm.subset hp, ?_, hhi⟩
-      rw [div_le_iff₀ hT2_pos, mul_comm] at hlo; exact hlo
-  have huf_equiv : ∀ x y, c1.1.comp x = c1.1.comp y ↔
-      SubReachable (S.E.filter fun e => S.w e < a / (TParam t : ℝ) ^ 2) x y := by
-    intro x y
-    have hfilt_F : (Eprev ∪ (prev.state.remForest.map fun p => s(p.1, p.2)).toFinset).filter
-        (fun e => (2 : ℝ) ^ t2Exp * S.w e < a) =
-        (forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-          (fun e => S.w e < a / (TParam t : ℝ) ^ 2) := by
-      rw [hprev.remF_union]; ext e; simp only [Finset.mem_filter, and_congr_right_iff]
-      intro _; rw [hT2_eq, lt_div_iff₀ hT2_pos, mul_comm]
-    have hsl : SLInv ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter
-        (fun e => S.w e < a / (TParam t : ℝ) ^ 2)) c1.1 := by
-      rw [← hfilt_F]; exact hc1_all.1
-    rw [hsl.equiv_reach, hf_light (a / (TParam t : ℝ) ^ 2) x y]
-  have hwin_len_le : win.length ≤
-      (S.E.filter fun e => a / (TParam t : ℝ) ^ 2 ≤ S.w e ∧ S.w e ≤ (TParam t : ℝ) ^ 2 * a).card := by
-    have hsub : (win.map fun p => s(p.1, p.2)).toFinset ⊆
-        S.E.filter (fun e => a / (TParam t : ℝ) ^ 2 ≤ S.w e ∧ S.w e ≤ (TParam t : ℝ) ^ 2 * a) := by
-      intro e he; simp only [List.mem_toFinset, List.mem_map] at he
-      exact Finset.mem_filter.mpr ((hwin_iff e).mp he)
-    calc win.length = (win.map fun p => s(p.1, p.2)).length := (List.length_map _).symm
-      _ = (win.map fun p => s(p.1, p.2)).toFinset.card := (List.toFinset_card_of_nodup hwin_nodup).symm
-      _ ≤ _ := Finset.card_le_card hsub
-  unfold buildQuotientsStep
-  simp only [Comp.bind_val', Comp.bind_cost', Comp.pure_val, Comp.pure_cost, Comp.doubleReal_cost, add_zero]
-  have hqd_cost := buildQuotientAt_cost_le S a (hpos a (List.getElem_mem (by omega))) c1.1
-    huf_equiv win hwin_nodup hwin_iff
-  have hwin_c := hwin_sp.2
-  have hc2_c := hc2.2.2.2
-  change ((contractBelow S.w t2Exp a prev.state.uf prev.state.remForest).cost +
-    ((dropBelow S.w t2Exp a prev.state.remSorted).cost +
-    (t2Exp + ((takeUpTo S.w up c2).cost +
-    (buildQuotientAt S a (hpos a (List.getElem_mem (by omega))) c1.1 huf_equiv win hwin_nodup hwin_iff).cost)))) +
-    2 * slPotential c1.1 + (t2Exp + 8) * c1.2.length + (t2Exp + 1) * c2.length ≤ _
-  omega
-
-/-- Sweep bands `0 .. k - 1` monotonically in `Comp`, building `QuotientData S anchors[b]` for
-every `b < k` in amortized `O((t + |E(S)|) * log(t + 2))` total operations. -/
-private noncomputable def buildQuotientsSweep {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (sortedEdges : List (Fin t × Fin t))
-    (hperm_s : sortedEdges.Perm S.edgeList)
-    (hsort_s : sortedEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
-    (hstep : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1])
-    (forestEdges : List (Fin t × Fin t))
-    (hf_sort : forestEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (hf_light : ∀ (W : ℝ) (x y : Fin t),
-      SubReachable (S.E.filter fun e => S.w e < W) x y ↔
-      SubReachable ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter fun e => S.w e < W) x y) :
-    ∀ (k : ℕ) (hk : k ≤ anchors.length),
-      Comp { r : SweepRes S anchors k // SweepInv S sortedEdges forestEdges anchors k hk r.state }
-  | 0, hk =>
-    Comp.pure ⟨⟨fun _ h => absurd h (Nat.not_lt_zero _), ⟨slInit t, forestEdges, sortedEdges⟩⟩,
-      ⟨by simp [slInit_inv], hf_sort, by simp, by simp, hsort_s⟩⟩
-  | k + 1, hk =>
-    Comp.bind (buildQuotientsSweep ht S sortedEdges hperm_s hsort_s anchors hpos hstep
-      forestEdges hf_sort hf_light k (by omega)) fun prev =>
-      buildQuotientsStep ht S sortedEdges hperm_s anchors hpos hstep forestEdges hf_light k hk prev.1 prev.2
-
-private theorem buildQuotientsSweep_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (sortedEdges : List (Fin t × Fin t))
-    (hperm_s : sortedEdges.Perm S.edgeList)
-    (hsort_s : sortedEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
-    (hstep : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1])
-    (forestEdges : List (Fin t × Fin t))
-    (hf_sort : forestEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (hf_light : ∀ (W : ℝ) (x y : Fin t),
-      SubReachable (S.E.filter fun e => S.w e < W) x y ↔
-      SubReachable ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter fun e => S.w e < W) x y) :
-    let t2Exp := 2 * Nat.clog 2 (4 * t)
-    ∀ (k : ℕ) (hk : k ≤ anchors.length),
-      let res := buildQuotientsSweep ht S sortedEdges hperm_s hsort_s anchors hpos hstep
-        forestEdges hf_sort hf_light k hk
-      res.cost + 2 * slPotential res.val.1.state.uf +
-        (t2Exp + 8) * res.val.1.state.remForest.length +
-        (t2Exp + 1) * res.val.1.state.remSorted.length ≤
-      2 * slPotential (slInit t) +
-        (t2Exp + 8) * forestEdges.length +
-        (t2Exp + 1) * sortedEdges.length +
-        k * (3 * t2Exp + 3) +
-        21 * ∑ i : Fin anchors.length,
-          if i.val < k then
-            (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card
-          else 0 := by
-  dsimp only
-  set t2Exp := 2 * Nat.clog 2 (4 * t)
-  intro k
-  induction k with
-  | zero =>
-    intro hk
-    simp [buildQuotientsSweep]
-  | succ k ih =>
-    intro hk
-    have hih := ih (by omega)
-    set prevComp := buildQuotientsSweep ht S sortedEdges hperm_s hsort_s anchors hpos hstep
-      forestEdges hf_sort hf_light k (by omega)
-    have hst := buildQuotientsStep_cost_le ht S sortedEdges hperm_s anchors hpos hstep
-      forestEdges hf_light k hk prevComp.val.1 prevComp.val.2
-    have hsum_step :
-        (∑ i : Fin anchors.length,
-          if i.val < k + 1 then
-            (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card
-          else 0) =
-        (∑ i : Fin anchors.length,
-          if i.val < k then
-            (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card
-          else 0) +
-        (S.E.filter fun e => anchors[k] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-          S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[k]).card := by
-      have hsplit : ∀ i : Fin anchors.length,
-          (if i.val < k + 1 then
-            (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card
-           else 0) =
-          (if i.val < k then
-            (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card
-           else 0) +
-          (if i = ⟨k, hk⟩ then
-            (S.E.filter fun e => anchors[k] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[k]).card
-           else 0) := by
-        intro i
-        by_cases hlt : i.val < k
-        · have hne : i ≠ ⟨k, hk⟩ := fun h => by have := congrArg Fin.val h; dsimp at this; omega
-          have hlt1 : i.val < k + 1 := by omega
-          simp [hlt, hne, hlt1]
-        · by_cases heq : i = ⟨k, hk⟩
-          · subst heq; simp
-          · have hnot1 : ¬ i.val < k + 1 := by
-              have : i.val ≠ k := fun h => heq (Fin.ext h)
-              omega
-            simp [hlt, heq, hnot1]
-      simp_rw [hsplit]
-      rw [Finset.sum_add_distrib]
-      simp
-    unfold buildQuotientsSweep
-    simp only [Comp.bind_val', Comp.bind_cost']
-    rw [hsum_step, Nat.mul_add 21]
-    have hmul : (k + 1) * (3 * (2 * Nat.clog 2 (4 * t)) + 3) =
-        k * (3 * (2 * Nat.clog 2 (4 * t)) + 3) + (3 * (2 * Nat.clog 2 (4 * t)) + 3) := by ring
-    dsimp only [t2Exp] at hih hst ⊢
-    rw [hmul]
-    dsimp only [prevComp] at hih hst
-    omega
-
-/-- Build all band quotients `qds : ∀ b : Fin anchors.length, QuotientData S anchors[b.val]`
-in `≤ 150 * (t + S.E.card) * uParam t` operations. -/
-noncomputable def buildAllQuotients {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (sortedEdges : List (Fin t × Fin t))
-    (hperm_s : sortedEdges.Perm S.edgeList)
-    (hsort_s : sortedEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
-    (hstep : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1])
-    (forestEdges : List (Fin t × Fin t))
-    (hf_sort : forestEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (hf_light : ∀ (W : ℝ) (x y : Fin t),
-      SubReachable (S.E.filter fun e => S.w e < W) x y ↔
-      SubReachable ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter fun e => S.w e < W) x y) :
-    Comp (∀ b : Fin anchors.length, QuotientData S anchors[b.val]) :=
-  Comp.bind (buildQuotientsSweep ht S sortedEdges hperm_s hsort_s anchors hpos hstep
-    forestEdges hf_sort hf_light anchors.length (le_refl _)) fun res =>
-    Comp.pure (fun b => res.1.qds b b.isLt)
-
-theorem buildAllQuotients_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (sortedEdges : List (Fin t × Fin t))
-    (hperm_s : sortedEdges.Perm S.edgeList)
-    (hsort_s : sortedEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (anchors : List ℝ) (hlen_a : anchors.length ≤ S.E.card) (hpos : ∀ a ∈ anchors, 0 < a)
-    (hstep : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1])
-    (forestEdges : List (Fin t × Fin t)) (hf_len : forestEdges.length ≤ t)
-    (hf_sort : forestEdges.Pairwise (fun a b => S.w s(a.1, a.2) ≤ S.w s(b.1, b.2)))
-    (hf_light : ∀ (W : ℝ) (x y : Fin t),
-      SubReachable (S.E.filter fun e => S.w e < W) x y ↔
-      SubReachable ((forestEdges.map fun p => s(p.1, p.2)).toFinset.filter fun e => S.w e < W) x y) :
-    (buildAllQuotients ht S sortedEdges hperm_s hsort_s anchors hpos hstep
-      forestEdges hf_sort hf_light).cost ≤ 150 * (t + S.E.card) * uParam t := by
-  have hsw := buildQuotientsSweep_cost_le ht S sortedEdges hperm_s hsort_s anchors hpos hstep
-    forestEdges hf_sort hf_light anchors.length (le_refl _)
-  set t2Exp := 2 * Nat.clog 2 (4 * t)
-  have ht2_le : t2Exp ≤ 4 * uParam t := two_clog_four_t_le ht
-  have hu2 : 2 ≤ uParam t := uParam_ge_two ht
-  have hpot : slPotential (slInit t) ≤ t * Nat.clog 2 (t + 1) := slPotential_le (slInit t)
-  have hclog_le : Nat.clog 2 (t + 1) ≤ uParam t := Nat.clog_mono_right 2 (by omega)
-  have hpot' : slPotential (slInit t) ≤ t * uParam t :=
-    hpot.trans (Nat.mul_le_mul_left t hclog_le)
-  have hlen_s : sortedEdges.length = S.E.card := by
-    rw [hperm_s.length_eq, S.edgeList_length]
-  have hT2 : (2 : ℝ) ≤ (TParam t : ℝ) := by
-    have := TParam_ge (t := t); exact_mod_cast (show 2 ≤ TParam t by omega)
-  have hsum_win : (∑ i : Fin anchors.length,
-        if i.val < anchors.length then
-          (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-            S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card
-        else 0) ≤ 5 * S.E.card := by
-    calc _ = ∑ i : Fin anchors.length,
-            (S.E.filter fun e => anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-              S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val]).card := by
-            refine Finset.sum_congr rfl fun i _ => by simp [i.isLt]
-      _ = ∑ i : Fin anchors.length, ∑ e ∈ S.E,
-            if anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-               S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val] then 1 else 0 := by
-            refine Finset.sum_congr rfl fun i _ => by rw [Finset.sum_boole, Nat.cast_id]
-      _ = ∑ e ∈ S.E, ∑ i : Fin anchors.length,
-            if anchors[i.val] / (TParam t : ℝ) ^ 2 ≤ S.w e ∧
-               S.w e ≤ (TParam t : ℝ) ^ 2 * anchors[i.val] then 1 else 0 := Finset.sum_comm
-      _ ≤ ∑ _e ∈ S.E, 5 := by
-            refine Finset.sum_le_sum fun e he => ?_
-            rw [Finset.sum_boole, Nat.cast_id]
-            exact card_bands_containing_weight_le_five hT2 (S.w_pos e he) hpos hstep
-      _ = 5 * S.E.card := by simp [mul_comm]
-  unfold buildAllQuotients
-  simp only [Comp.bind_cost', Comp.pure_cost, add_zero]
-  have h1 : (t2Exp + 8) * forestEdges.length ≤ (8 * uParam t) * t :=
-    Nat.mul_le_mul (by omega) hf_len
-  have h2 : (t2Exp + 1) * sortedEdges.length ≤ (5 * uParam t) * S.E.card := by
-    rw [hlen_s]; exact Nat.mul_le_mul (by omega) (le_refl _)
-  have h3 : anchors.length * (3 * t2Exp + 3) ≤ S.E.card * (14 * uParam t) :=
-    Nat.mul_le_mul hlen_a (by omega)
-  have h4 : 21 * (5 * S.E.card) ≤ 53 * S.E.card * uParam t := by
-    have : 105 * S.E.card ≤ 53 * S.E.card * 2 := by omega
-    calc 21 * (5 * S.E.card) = 105 * S.E.card := by ring
-      _ ≤ 53 * S.E.card * 2 := this
-      _ ≤ 53 * S.E.card * uParam t := Nat.mul_le_mul_left _ hu2
-  have h5 : 150 * (t + S.E.card) * uParam t = 150 * t * uParam t + 150 * S.E.card * uParam t := by ring
-  have h6 : 2 * (t * uParam t) + 8 * uParam t * t ≤ 150 * t * uParam t := by nlinarith
-  have h7 : 5 * uParam t * S.E.card + S.E.card * (14 * uParam t) + 53 * S.E.card * uParam t ≤
-      150 * S.E.card * uParam t := by nlinarith
-  omega
+noncomputable abbrev buildAllQuotients := @StoredSampleReference.buildAllQuotients
+abbrev buildAllQuotients_cost_le := @StoredSampleReference.buildAllQuotients_cost_le
 
 /-! ### 7B. Hierarchical Partition Tree Construction (`buildPartitionTree`) -/
 
@@ -879,30 +382,30 @@ private structure LevelData (v k : ℕ) where
   partId : Fin k → Fin v → Fin v
   parId : Fin k → Fin v → Fin v
 
-private def buildLevelsAux (v L : ℕ) (hL : 0 < L) (centers : Fin L → Fin v → Fin v) :
+private def buildLevelsAuxReference (v L : ℕ) (hL : 0 < L) (centers : Fin L → Fin v → Fin v) :
     ∀ (k : ℕ), 0 < k → k ≤ L → Comp (LevelData v k)
   | 0, hk, _ => absurd hk (Nat.lt_irrefl 0)
   | 1, _, _ =>
     Comp.emitN .arrayWrite v
       ⟨fun _ => centers ⟨L - 1, by omega⟩, fun _ => id⟩
   | k + 2, _, hk =>
-    Comp.bind (buildLevelsAux v L hL centers (k + 1) (Nat.succ_pos k) (by omega)) fun prev =>
+    Comp.bind (buildLevelsAuxReference v L hL centers (k + 1) (Nat.succ_pos k) (by omega)) fun prev =>
     Comp.bind (refineLevel v (prev.partId ⟨k, Nat.lt_succ_self k⟩)
         (centers ⟨L - 1 - (k + 1), by omega⟩)) fun ref =>
       Comp.pure
         ⟨fun d => if hd : d.val < k + 1 then prev.partId ⟨d.val, hd⟩ else ref.1,
          fun d => if hd : d.val < k + 1 then prev.parId ⟨d.val, hd⟩ else ref.2⟩
 
-private theorem buildLevelsAux_spec (v L : ℕ) (hL : 0 < L) (centers : Fin L → Fin v → Fin v) :
+private theorem buildLevelsAuxReference_spec (v L : ℕ) (hL : 0 < L) (centers : Fin L → Fin v → Fin v) :
     ∀ (k : ℕ) (hk0 : 0 < k) (hkL : k ≤ L),
-      let res := (buildLevelsAux v L hL centers k hk0 hkL).val
+      let res := (buildLevelsAuxReference v L hL centers k hk0 hkL).val
       (∀ (d : Fin k) (x y : Fin v),
         res.partId d x = res.partId d y ↔
           ∀ (r : ℕ) (hr : r ≤ d.val),
             centers ⟨L - 1 - r, by omega⟩ x = centers ⟨L - 1 - r, by omega⟩ y) ∧
       (∀ (d : ℕ) (hd : d + 1 < k) (x : Fin v),
         res.parId ⟨d + 1, hd⟩ (res.partId ⟨d + 1, hd⟩ x) = res.partId ⟨d, by omega⟩ x) ∧
-      (buildLevelsAux v L hL centers k hk0 hkL).cost ≤ 32 * k * v := by
+      (buildLevelsAuxReference v L hL centers k hk0 hkL).cost ≤ 32 * k * v := by
   intro k
   induction k with
   | zero => intro hk0; exact absurd hk0 (Nat.lt_irrefl 0)
@@ -910,7 +413,7 @@ private theorem buildLevelsAux_spec (v L : ℕ) (hL : 0 < L) (centers : Fin L �
     cases m with
     | zero =>
       intro hk0 hkL
-      simp only [buildLevelsAux, Comp.emitN_val, Comp.emitN_cost]
+      simp only [buildLevelsAuxReference, Comp.emitN_val, Comp.emitN_cost]
       refine ⟨fun d x y => ?_, fun d hd => by omega, by omega⟩
       have hd0 : d.val = 0 := by omega
       constructor
@@ -921,10 +424,10 @@ private theorem buildLevelsAux_spec (v L : ℕ) (hL : 0 < L) (centers : Fin L �
     | succ k =>
       intro hk0 hkL
       have hih := ih (Nat.succ_pos k) (by omega)
-      set prev := (buildLevelsAux v L hL centers (k + 1) (Nat.succ_pos k) (by omega)).val
+      set prev := (buildLevelsAuxReference v L hL centers (k + 1) (Nat.succ_pos k) (by omega)).val
       have href := refineLevel_spec v (prev.partId ⟨k, Nat.lt_succ_self k⟩)
         (centers ⟨L - 1 - (k + 1), by omega⟩)
-      unfold buildLevelsAux
+      unfold buildLevelsAuxReference
       simp only [Comp.bind_val', Comp.bind_cost', Comp.pure_val, Comp.pure_cost, add_zero]
       refine ⟨fun d x y => ?_, fun d hd x => ?_, ?_⟩
       · by_cases hlt : d.val < k + 1
@@ -960,41 +463,146 @@ private theorem buildLevelsAux_spec (v L : ℕ) (hL : 0 < L) (centers : Fin L �
       · have hc1 := hih.2.2
         have hc2 := href.2.2
         have hmul : 32 * (k + 1 + 1) * v = 32 * (k + 1) * v + 32 * v := by ring
-        change (buildLevelsAux v L hL centers (k + 1) (Nat.succ_pos k) (by omega)).cost +
+        change (buildLevelsAuxReference v L hL centers (k + 1) (Nat.succ_pos k) (by omega)).cost +
           (refineLevel v (prev.partId ⟨k, Nat.lt_succ_self k⟩)
             (centers ⟨L - 1 - (k + 1), by omega⟩)).cost ≤ _
         omega
 
-/-- Build the `L` scale bounds `4 * (2 ^ s * a) + a` for `s = 0 .. L - 1` in `O(L^2)` ops. -/
-private noncomputable def computeScaleBounds (a : ℝ) :
-    ∀ (k : ℕ), Comp (Fin k → ℝ)
-  | 0 => Comp.pure (fun i => Fin.elim0 i)
-  | k + 1 =>
-    Comp.bind (computeScaleBounds a k) fun prev =>
-    Comp.bind (Comp.doubleReal (k + 2) a) fun fourDelta =>
-    Comp.bind (Comp.realAdd fourDelta a) fun bound =>
-      Comp.pure (fun i => if hi : i.val < k then prev ⟨i.val, hi⟩ else bound)
+private abbrev LevelRow (v : ℕ) := (Fin v → Fin v) × (Fin v → Fin v)
+
+private def levelRowInitial (v L : ℕ) (hL : 0<L) (centers : Fin L → Fin v → Fin v) :
+    Comp (LevelRow v) :=by
+  let last:=Comp.emit .wordSub (L-1)
+  have lastBound : last.val<L :=by change L-1<L;omega
+  let read:=Comp.emit .arrayRead (centers ⟨last.val,lastBound⟩)
+  let rows:=Comp.emitN .arrayWrite v (read.val,(id : Fin v → Fin v))
+  exact ⟨rows.val,last.trace++read.trace++rows.trace⟩
+
+private def levelRowStep (v L : ℕ) (hL : 0<L) (centers : Fin L → Fin v → Fin v)
+    (n : ℕ) (j : Fin n) (prev : LevelRow v) : Comp (LevelRow v) :=by
+  let next:=Comp.emit .wordAdd (j.val+1)
+  let last:=Comp.emit .wordSub (L-1)
+  let row:=Comp.emit .wordSub (last.val-next.val)
+  have rowBound : row.val<L :=by change L-1-(j.val+1)<L;omega
+  let read:=Comp.emit .arrayRead (centers ⟨row.val,rowBound⟩)
+  let result:=refineLevel v prev.1 read.val
+  exact ⟨result.val,next.trace++last.trace++row.trace++read.trace++result.trace⟩
+
+private theorem levelRowsReference_spec (v L : ℕ) (hL : 0<L)
+    (centers : Fin L → Fin v → Fin v) (n : ℕ) :
+    ∀ c (hc : c≤n) (hcL : c+1≤L),
+      (sequentialRowsReference (levelRowInitial v L hL centers) (levelRowStep v L hL centers n) c hc).val =
+        (fun d => ((buildLevelsAuxReference v L hL centers (c+1) (by omega) hcL).val.partId d,
+          (buildLevelsAuxReference v L hL centers (c+1) (by omega) hcL).val.parId d)) ∧
+      (sequentialRowsReference (levelRowInitial v L hL centers) (levelRowStep v L hL centers n) c hc).cost =
+        (buildLevelsAuxReference v L hL centers (c+1) (by omega) hcL).cost+(4*c+2) := by
+  intro c
+  induction c with
+  | zero =>
+    intro hc hcL
+    constructor
+    · rfl
+    · change (levelRowInitial v L hL centers).cost = _
+      simp only [levelRowInitial,buildLevelsAuxReference,Comp.cost,List.length_append,Comp.emit,Comp.emitN,List.length_singleton,List.length_replicate]
+      omega
+  | succ c ih =>
+    intro hc hcL
+    have previous := ih (by omega) (by omega)
+    constructor
+    · rw [sequentialRowsReference,buildLevelsAuxReference]
+      simp only [Comp.bind_val',Comp.pure_val]
+      rw [previous.1]
+      funext d
+      by_cases hd : d.val<c+1 <;> simp only [hd,↓reduceDIte,levelRowStep,Comp.bind_val',Comp.emit_val]
+    · rw [sequentialRowsReference,buildLevelsAuxReference]
+      simp only [Comp.bind_cost',Comp.pure_cost,add_zero,Comp.bind_val',Comp.pure_val]
+      rw [previous.2,previous.1]
+      simp only [Comp.cost] at previous ⊢
+      simp only [levelRowStep,List.length_append,Comp.emit,List.length_singleton]
+      omega
+
+/-- Every level is stored once; queries read the returned row table. -/
+private def buildLevelsAux (v L : ℕ) (hL : 0<L) (centers : Fin L → Fin v → Fin v) :
+    ∀ k,0<k → k≤L → Comp (LevelData v k)
+  | 0,hk,_ => False.elim (by omega)
+  | n+1,_,_ =>
+    Comp.bind (buildStoredSequentialRows (levelRowInitial v L hL centers)
+      (levelRowStep v L hL centers n)) fun rows =>
+    Comp.pure ⟨fun d => (rows d).1,fun d => (rows d).2⟩
+
+private theorem buildLevelsAux_val (v L : ℕ) (hL : 0<L) (centers : Fin L → Fin v → Fin v)
+    (k : ℕ) (hk0 : 0<k) (hkL : k≤L) :
+    (buildLevelsAux v L hL centers k hk0 hkL).val =
+      (buildLevelsAuxReference v L hL centers k hk0 hkL).val := by
+  cases k with
+  | zero => omega
+  | succ n =>
+    rw [buildLevelsAux]
+    simp only [Comp.bind_val',Comp.pure_val,buildStoredSequentialRows_val]
+    rw [(levelRowsReference_spec v L hL centers n n (le_refl n) hkL).1]
+    all_goals rfl
+
+private theorem buildLevelsAux_cost_eq (v L : ℕ) (hL : 0<L) (centers : Fin L → Fin v → Fin v)
+    (k : ℕ) (hk0 : 0<k) (hkL : k≤L) :
+    (buildLevelsAux v L hL centers k hk0 hkL).cost =
+      (buildLevelsAuxReference v L hL centers k hk0 hkL).cost+(6*k-2) := by
+  cases k with
+  | zero => omega
+  | succ n =>
+    rw [buildLevelsAux]
+    simp only [Comp.bind_cost',Comp.pure_cost,add_zero,buildStoredSequentialRows_cost]
+    rw [(levelRowsReference_spec v L hL centers n n (le_refl n) hkL).2]
+    omega
+
+private theorem buildLevelsAux_spec (v L : ℕ) (hL : 0 < L) (centers : Fin L → Fin v → Fin v) :
+    ∀ (k : ℕ) (hk0 : 0 < k) (hkL : k ≤ L),
+      let res := (buildLevelsAux v L hL centers k hk0 hkL).val
+      (∀ (d : Fin k) (x y : Fin v),
+        res.partId d x = res.partId d y ↔
+          ∀ (r : ℕ) (hr : r ≤ d.val),
+            centers ⟨L - 1 - r, by omega⟩ x = centers ⟨L - 1 - r, by omega⟩ y) ∧
+      (∀ (d : ℕ) (hd : d + 1 < k) (x : Fin v),
+        res.parId ⟨d + 1, hd⟩ (res.partId ⟨d + 1, hd⟩ x) = res.partId ⟨d, by omega⟩ x) ∧
+      (buildLevelsAux v L hL centers k hk0 hkL).cost ≤ 32 * k * v + (6*k-2) := by
+  intro k hk0 hkL
+  have reference := buildLevelsAuxReference_spec v L hL centers k hk0 hkL
+  have values := buildLevelsAux_val v L hL centers k hk0 hkL
+  dsimp only at reference ⊢
+  refine ⟨?_,?_,?_⟩
+  · simpa only [values] using reference.1
+  · simpa only [values] using reference.2.1
+  · rw [buildLevelsAux_cost_eq]
+    exact Nat.add_le_add_right reference.2.2 _
+
+/-- Materialize every scale bound from its executed doubling and addition. -/
+private noncomputable def computeScaleBounds (a : ℝ) (count : ℕ) : Comp (Fin count → ℝ) :=
+  buildDependentTable (fun scale : Fin count =>
+    Comp.bind (Comp.bind (Comp.emit .wordAdd (scale.val+2)) fun exponent=>Comp.doubleReal exponent a) fun fourDelta =>Comp.realAdd fourDelta a)
 
 private theorem computeScaleBounds_spec (a : ℝ) :
-    ∀ k : ℕ,
-      (∀ s : Fin k, (computeScaleBounds a k).val s = 4 * ((2 : ℝ) ^ s.val * a) + a) ∧
-      (computeScaleBounds a k).cost ≤ k * (k + 3) := by
-  intro k
-  induction k with
-  | zero => simp [computeScaleBounds]
-  | succ k ih =>
-    unfold computeScaleBounds
-    simp only [Comp.bind_val', Comp.bind_cost', Comp.doubleReal_val, Comp.doubleReal_cost,
-      Comp.realAdd_val, Comp.realAdd_cost, Comp.pure_val, Comp.pure_cost, add_zero]
-    refine ⟨fun s => ?_, ?_⟩
-    · by_cases hs : s.val < k
-      · simp only [hs, ↓reduceDIte]; exact ih.1 ⟨s.val, hs⟩
-      · have hseq : s.val = k := by omega
-        simp only [hs, ↓reduceDIte, hseq]
-        rw [pow_add]; norm_num; ring
-    · have := ih.2
-      have hmul : (k + 1) * (k + 1 + 3) = k * (k + 3) + (2 * k + 4) := by ring
-      omega
+    ∀ count : ℕ,
+      (∀ scale : Fin count, (computeScaleBounds a count).val scale =
+        4*((2:ℝ)^scale.val*a)+a) ∧
+      (computeScaleBounds a count).cost≤count*(5*count+16) := by
+  intro count
+  refine ⟨?_,?_⟩
+  · intro scale
+    rw [computeScaleBounds,buildDependentTable_val]
+    simp only [Comp.bind_val',Comp.emit_val,Comp.doubleReal_val,Comp.realAdd_val]
+    rw [pow_add]
+    norm_num
+    ring
+  · have cells : ((List.finRange count).map (fun scale : Fin count =>
+        (Comp.bind (Comp.bind (Comp.emit .wordAdd (scale.val+2)) fun exponent => Comp.doubleReal exponent a)
+          fun value =>Comp.realAdd value a).cost)).sum≤
+        ((List.finRange count).map (fun _=>5*count+14)).sum :=
+      List.sum_le_sum (fun scale _=>by
+        simp only [Comp.bind_cost',Comp.emit_cost,Comp.emit_val,Comp.doubleReal_cost,Comp.realAdd_cost]
+        have := scale.isLt
+        omega)
+    simp only [List.map_const',List.length_finRange,List.sum_replicate,nsmul_eq_mul,Nat.cast_id] at cells
+    rw [computeScaleBounds,buildDependentTable_cost]
+    nlinarith
 
 private theorem sub_one_sub_lt {L x : ℕ} (hL : 0 < L) : L - 1 - x < L := by
   have := Nat.sub_le (L - 1) x; omega
@@ -1004,7 +612,7 @@ private theorem mul_add_lt_succ_mul {L v x : ℕ} (hx : x < v) : L * v + x < (L 
 
 /-- Build the `RootedForest ((L + 1) * v)` and `L * v`-entry bound table for a quotient on `v`
 vertices, `L > 0` scales, anchor `a`, and center assignments `centers : Fin L → Fin v → Fin v`. -/
-private noncomputable def buildPartitionTree (v L : ℕ) (hL : 0 < L) (a : ℝ)
+private noncomputable def buildPartitionTreeReference (v L : ℕ) (hL : 0 < L) (a : ℝ)
     (centers : Fin L → Fin v → Fin v) :
     Comp (RootedForest ((L + 1) * v) × List ℝ) :=
   let lvlComp := buildLevelsAux v L hL centers L hL (le_refl L)
@@ -1084,14 +692,14 @@ private noncomputable def buildPartitionTree (v L : ℕ) (hL : 0 < L) (a : ℝ)
   Comp.bind (Comp.emitN .arrayWrite (L * v) tbl) fun tbl' =>
     Comp.pure (F', tbl')
 
-private theorem buildPartitionTree_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
+private theorem buildPartitionTreeReference_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
     (centers : Fin L → Fin v → Fin v) :
-    let res := (buildPartitionTree v L hL a centers).val
+    let res := (buildPartitionTreeReference v L hL a centers).val
     let F := res.1
     let tbl := res.2
     tbl.length = L * v ∧
     (∀ idx : Fin (L * v),
-      tbl[idx.val]'(by rw [show tbl.length = L * v from by simp [tbl, res, buildPartitionTree]]; exact idx.isLt) =
+      tbl[idx.val]'(by rw [show tbl.length = L * v from by simp [tbl, res, buildPartitionTreeReference]]; exact idx.isLt) =
         4 * ((2 : ℝ) ^ (L - 1 - idx.val / v) * a) + a) ∧
     (∀ (x y : Fin v), x ≠ y → centers ⟨L - 1, by omega⟩ x = centers ⟨L - 1, by omega⟩ y →
       ∃ node : Fin ((L + 1) * v),
@@ -1102,25 +710,25 @@ private theorem buildPartitionTree_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
         centers ⟨s, sub_one_sub_lt hL⟩ x = centers ⟨s, sub_one_sub_lt hL⟩ y ∧
         (0 < s → centers ⟨s - 1, Nat.lt_of_le_of_lt (Nat.sub_le _ _) (sub_one_sub_lt hL)⟩ x ≠
                  centers ⟨s - 1, Nat.lt_of_le_of_lt (Nat.sub_le _ _) (sub_one_sub_lt hL)⟩ y)) ∧
-    (buildPartitionTree v L hL a centers).cost ≤ 35 * L * v + L * (L + 3) + v := by
+    (buildPartitionTreeReference v L hL a centers).cost ≤ 35 * L * v + L * (5*L + 24) + v := by
   have hlvls := buildLevelsAux_spec v L hL centers L hL (le_refl L)
   have hbnds := computeScaleBounds_spec a L
   set lvls := (buildLevelsAux v L hL centers L hL (le_refl L)).val
   set bnds := (computeScaleBounds a L).val
   dsimp only
   refine ⟨?_, ?_, ?_, ?_⟩
-  · simp [buildPartitionTree]
+  · simp [buildPartitionTreeReference]
   · intro idx
     have hv_ne : v ≠ 0 := by intro h0; have := idx.isLt; simp [h0] at this
-    simp only [buildPartitionTree, Comp.bind_val', Comp.emitN_val, Comp.pure_val,
+    simp only [buildPartitionTreeReference, Comp.bind_val', Comp.emitN_val, Comp.pure_val,
       List.getElem_map, List.getElem_finRange, hv_ne, ↓reduceDIte]
     exact hbnds.1 ⟨L - 1 - idx.val / v, sub_one_sub_lt hL⟩
   · intro x y hxy htop_eq
     have hv_pos : 0 < v := Nat.lt_of_le_of_lt (Nat.zero_le _) x.isLt
     have hv_ne : v ≠ 0 := Nat.ne_of_gt hv_pos
-    set F := (buildPartitionTree v L hL a centers).val.1
+    set F := (buildPartitionTreeReference v L hL a centers).val.1
     have hF_depth : ∀ z : Fin ((L + 1) * v), F.depth z = z.val / v := by
-      intro z; simp [F, buildPartitionTree, hv_ne]
+      intro z; simp [F, buildPartitionTreeReference, hv_ne]
     have hanc : ∀ (z : Fin v) (d : ℕ) (hd : d < L),
         F.ancestorAt ⟨L * v + z.val, mul_add_lt_succ_mul z.isLt⟩ d =
           ⟨d * v + (lvls.partId ⟨d, hd⟩ z).val, by
@@ -1169,7 +777,7 @@ private theorem buildPartitionTree_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
             rw [mul_comm L v, Nat.mul_add_mod, Nat.mod_eq_of_lt z.isLt]
           have hL0 : L ≠ 0 := by omega
           have hnotL : ¬ (L < L) := Nat.lt_irrefl L
-          simp only [F, buildPartitionTree, Comp.bind_val', Comp.emitN_val, Comp.pure_val,
+          simp only [F, buildPartitionTreeReference, Comp.bind_val', Comp.emitN_val, Comp.pure_val,
             hv_ne, ↓reduceDIte, hdiv, hL0, hnotL]
           congr 1; ext; dsimp only
           have hz_fin : (⟨(L * v + z.val) % v, Nat.mod_lt _ hv_pos⟩ : Fin v) = z := Fin.ext hmod
@@ -1200,7 +808,7 @@ private theorem buildPartitionTree_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
             rw [mul_comm dcur v, Nat.mul_add_div hv_pos, Nat.div_eq_of_lt curId.isLt, add_zero]
           have hmod : (dcur * v + curId.val) % v = curId.val := by
             rw [mul_comm dcur v, Nat.mul_add_mod, Nat.mod_eq_of_lt curId.isLt]
-          simp only [F, buildPartitionTree, Comp.bind_val', Comp.emitN_val, Comp.pure_val,
+          simp only [F, buildPartitionTreeReference, Comp.bind_val', Comp.emitN_val, Comp.pure_val,
             hv_ne, ↓reduceDIte, hdiv, hdcur_pos, hdcur_lt]
           congr 1; ext; dsimp only
           have hcur_fin : (⟨(dcur * v + curId.val) % v, Nat.mod_lt _ hv_pos⟩ : Fin v) = curId :=
@@ -1294,19 +902,217 @@ private theorem buildPartitionTree_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
       dsimp only [w]; rw [F.depth_ancestorAt (by rw [hdx]; omega)]
     rw [hdw, hF_depth] at hdw_le
     omega
-  · unfold buildPartitionTree
+  · unfold buildPartitionTreeReference
     simp only [Comp.bind_cost', Comp.emitN_cost, Comp.pure_cost, add_zero]
     have hc1 := hlvls.2.2
     have hc2 := hbnds.2
     have hmul : (L + 1) * v = L * v + v := by ring
     have hmul2 : 35 * L * v = 32 * L * v + L * v + L * v + L * v := by ring
+    have hcache : L*(5*L+24)=L*(5*L+16)+8*L := by ring
     omega
+
+private noncomputable def partitionForestDispatch (v L : ℕ)
+    (F : RootedForest ((L+1)*v))
+    (positive : 0<v → Comp (StoredBlockRouting ((L+1)*v) v × {out : RootedForest ((L+1)*v) //out=F})) :
+    Comp (StoredBlockRouting ((L+1)*v) v × {out : RootedForest ((L+1)*v) //out=F}) :=
+  (Comp.emit .wordCmp (decide (v=0))).bindCertified fun zero hzero =>
+  (Comp.emit .branch zero).bindCertified fun empty hbranch =>
+    if hempty : empty=true then
+      have zero : v=0 := by
+        have tested : decide (v=0)=true :=by
+          simpa only [Comp.emit_val] using hzero.symm.trans (hbranch.symm.trans hempty)
+        exact of_decide_eq_true tested
+      let routing : StoredBlockRouting ((L+1)*v) v := {
+        positions:=#[]
+        size_eq:=by simp only [Array.size_empty,zero,Nat.mul_zero]
+        entry_eq:=by intro i hi;simp only [Array.size_empty,Nat.not_lt_zero] at hi
+        blocks:=0
+        blocks_eq:=by simp only [zero,Nat.mul_zero,Nat.zero_add,Nat.zero_sub,Nat.div_zero] }
+      Comp.emitN .arrayWrite 5 (routing,⟨F,rfl⟩)
+    else
+      have hne : v≠0 :=by
+        intro h
+        apply hempty
+        rw [hbranch,hzero]
+        simp only [Comp.emit_val,h,decide_true]
+      positive (Nat.pos_of_ne_zero hne)
+
+private theorem partitionForestDispatch_val (v L : ℕ) (F : RootedForest ((L+1)*v))
+    (positive : 0<v → Comp (StoredBlockRouting ((L+1)*v) v × {out : RootedForest ((L+1)*v) //out=F})) :
+    (partitionForestDispatch v L F positive).val.2.val=F :=
+  (partitionForestDispatch v L F positive).val.2.property
+
+private theorem partitionForestDispatch_cost (v L : ℕ) (F : RootedForest ((L+1)*v))
+    (positive : 0<v → Comp (StoredBlockRouting ((L+1)*v) v × {out : RootedForest ((L+1)*v) //out=F}))
+    (bound : ℕ) (cost : ∀hv,(positive hv).cost≤bound) :
+    (partitionForestDispatch v L F positive).cost≤bound+7 :=by
+  by_cases hv : v=0
+  · simp [partitionForestDispatch,Comp.bindCertified,Comp.emit,Comp.emitN,Comp.cost,hv]
+  · have hp : 0<v :=Nat.pos_of_ne_zero hv
+    have hc:=cost hp
+    simp only [partitionForestDispatch,Comp.bindCertified,Comp.emit,Comp.cost,List.length_append,
+      List.length_singleton,hv,decide_false,Bool.false_eq_true,↓reduceDIte]
+    change 1+(1+(positive hp).cost)≤bound+7
+    omega
+
+attribute [irreducible] partitionForestDispatch
+
+private noncomputable def buildPartitionTree (v L : ℕ) (hL : 0 < L) (a : ℝ)
+    (centers : Fin L → Fin v → Fin v) :
+    Comp (RootedForest ((L + 1) * v) × List ℝ) :=
+  let lvlComp := buildLevelsAux v L hL centers L hL (le_refl L)
+  let lvls := lvlComp.val
+  let bndComp := computeScaleBounds a L
+  let bnds := bndComp.val
+  let F : RootedForest ((L + 1) * v) :=
+    if hv : v = 0 then
+      { parent := fun z => absurd z.isLt (by simp [hv])
+        depth := fun _ => 0
+        depth_root := fun _ _ => rfl
+        depth_parent := fun z => absurd z.isLt (by simp [hv]) }
+    else
+      have hv_pos : 0 < v := Nat.pos_of_ne_zero hv
+      { parent := fun z =>
+          let d := z.val / v
+          let r := z.val % v
+          have hr : r < v := Nat.mod_lt _ hv_pos
+          if hd0 : d = 0 then none
+          else if hdL : d < L then
+            let p := lvls.parId ⟨d, hdL⟩ ⟨r, hr⟩
+            some ⟨(d - 1) * v + p.val, by
+              have hd1 : 1 ≤ d := Nat.pos_of_ne_zero hd0
+              have h1 : (d - 1) * v + p.val < d * v := by
+                have := p.isLt
+                have hdm : d * v = (d - 1) * v + v := by
+                  conv_lhs => rw [show d = (d - 1) + 1 by omega, add_mul, one_mul]
+                omega
+              have h2 : d * v ≤ (L + 1) * v := Nat.mul_le_mul_right v (by omega)
+              omega⟩
+          else
+            let p := lvls.partId ⟨L - 1, by omega⟩ ⟨r, hr⟩
+            some ⟨(L - 1) * v + p.val, by
+              have h1 : (L - 1) * v + p.val < L * v := by
+                have := p.isLt
+                have hLm : L * v = (L - 1) * v + v := by
+                  conv_lhs => rw [show L = (L - 1) + 1 by omega, add_mul, one_mul]
+                omega
+              have h2 : L * v ≤ (L + 1) * v := Nat.mul_le_mul_right v (by omega)
+              omega⟩
+        depth := fun z => z.val / v
+        depth_root := fun z hz => by
+          dsimp only at hz
+          by_cases hd0 : z.val / v = 0
+          · exact hd0
+          · simp only [hd0, ↓reduceDIte] at hz
+            split_ifs at hz <;> cases hz
+        depth_parent := fun z p hp => by
+          dsimp only at hp
+          by_cases hd0 : z.val / v = 0
+          · simp [hd0] at hp
+          · simp only [hd0, ↓reduceDIte] at hp
+            by_cases hdL : z.val / v < L
+            · simp only [hdL, ↓reduceDIte, Option.some.injEq] at hp
+              have hd1 : 1 ≤ z.val / v := Nat.pos_of_ne_zero hd0
+              have hdiv : p.val / v = z.val / v - 1 := by
+                rw [← hp]
+                dsimp only
+                rw [mul_comm _ v, Nat.mul_add_div hv_pos, Nat.div_eq_of_lt (lvls.parId _ _).isLt, add_zero]
+              omega
+            · simp only [hdL, ↓reduceDIte, Option.some.injEq] at hp
+              have hd_eq : z.val / v = L := by
+                have hlt : z.val / v < L + 1 := (Nat.div_lt_iff_lt_mul hv_pos).mpr z.isLt
+                omega
+              have hdiv : p.val / v = L - 1 := by
+                rw [← hp]
+                dsimp only
+                rw [mul_comm _ v, Nat.mul_add_div hv_pos, Nat.div_eq_of_lt (lvls.partId _ _).isLt, add_zero]
+              omega }
+  let forestComp : Comp (StoredBlockRouting ((L+1)*v) v×{out : RootedForest ((L+1)*v) //out=F}) :=
+    partitionForestDispatch v L F fun hv =>
+      have hne : v≠0 :=Nat.ne_of_gt hv
+      buildStoredPartitionForest v L hv hL lvls.partId lvls.parId F
+          (by
+            intro node
+            simp only [F,hne,↓reduceDIte,partitionParentWord]
+            split_ifs <;>rfl)
+          (by intro node;simp only [F,hne,↓reduceDIte])
+  Comp.bind lvlComp fun _ =>
+  Comp.bind bndComp fun _ =>
+  Comp.bind forestComp fun forest =>
+  Comp.bind (buildDependentTable (readStoredPartitionBound v L hL forest.1 bnds)) fun bounds =>
+    Comp.emitN .arrayRead (L*v) (forest.2.val,(List.finRange (L*v)).map bounds)
+
+
+
+private theorem buildPartitionTree_val (v L : ℕ) (hL : 0<L) (a : ℝ)
+    (centers : Fin L → Fin v → Fin v) :
+    (buildPartitionTree v L hL a centers).val=(buildPartitionTreeReference v L hL a centers).val := by
+  unfold buildPartitionTree buildPartitionTreeReference
+  simp only [Comp.bind_val',Comp.emitN_val,Comp.pure_val,partitionForestDispatch_val]
+  apply Prod.ext
+  · rfl
+  · apply List.map_congr_left
+    intro idx member
+    simp only [buildDependentTable_val,Comp.bind_val',Comp.emit_val,Comp.emitN_val,
+      readStoredPartitionBound_val]
+    split_ifs with hv
+    · exact False.elim (by have := idx.isLt;simpa [hv] using this)
+    · rfl
+
+private theorem buildPartitionTree_spec (v L : ℕ) (hL : 0 < L) (a : ℝ)
+    (centers : Fin L → Fin v → Fin v) :
+    let res := (buildPartitionTree v L hL a centers).val
+    let F := res.1
+    let tbl := res.2
+    tbl.length = L * v ∧
+    (∀ idx : Fin (L * v),
+      tbl[idx.val]'(by rw [show tbl.length = L * v from by simp [tbl, res, buildPartitionTree]]; exact idx.isLt) =
+        4 * ((2 : ℝ) ^ (L - 1 - idx.val / v) * a) + a) ∧
+    (∀ (x y : Fin v), x ≠ y → centers ⟨L - 1, by omega⟩ x = centers ⟨L - 1, by omega⟩ y →
+      ∃ node : Fin ((L + 1) * v),
+        F.lca ⟨L * v + x.val, mul_add_lt_succ_mul x.isLt⟩
+              ⟨L * v + y.val, mul_add_lt_succ_mul y.isLt⟩ = some node ∧
+        node.val < L * v ∧
+        let s := L - 1 - node.val / v
+        centers ⟨s, sub_one_sub_lt hL⟩ x = centers ⟨s, sub_one_sub_lt hL⟩ y ∧
+        (0 < s → centers ⟨s - 1, Nat.lt_of_le_of_lt (Nat.sub_le _ _) (sub_one_sub_lt hL)⟩ x ≠
+                 centers ⟨s - 1, Nat.lt_of_le_of_lt (Nat.sub_le _ _) (sub_one_sub_lt hL)⟩ y)) ∧
+    (buildPartitionTree v L hL a centers).cost ≤ 160 * L * v + L * (5*L + 24) + 100 * v + 50 := by
+  have reference :=buildPartitionTreeReference_spec v L hL a centers
+  have same :=buildPartitionTree_val v L hL a centers
+  dsimp only at reference ⊢
+  refine ⟨?_,?_,?_,?_⟩
+  · simpa only [same] using reference.1
+  · simpa only [same] using reference.2.1
+  · simpa only [same] using reference.2.2.1
+  · have levels :=(buildLevelsAux_spec v L hL centers L hL (le_refl L)).2.2
+    have bounds :=(computeScaleBounds_spec a L).2
+    unfold buildPartitionTree
+    simp only [Comp.bind_cost',Comp.emitN_cost,buildDependentTable_cost,readStoredPartitionBound_cost]
+    simp only [List.map_const',List.length_finRange,List.sum_replicate,nsmul_eq_mul,Nat.cast_id]
+    calc _ ≤ (32*L*v+(6*L-2))+(L*(5*L+16)+
+        ((29*((L+1)*v)+18*Nat.clog 2 (v+1)+15+7)+(2*(L*v)+L*v*4+L*v))) :=by
+          apply Nat.add_le_add levels
+          apply Nat.add_le_add bounds
+          apply Nat.add_le_add
+          · apply partitionForestDispatch_cost v L _ _ (29*((L+1)*v)+18*Nat.clog 2 (v+1)+15)
+            intro hv
+            exact buildStoredPartitionForest_cost _ _ _ _ _ _ _ _ _
+          · exact le_refl _
+      _ ≤ _ :=by
+        have logBound : Nat.clog 2 (v+1)≤v+1 :=
+          Nat.clog_le_of_le_pow (le_of_lt (Nat.lt_pow_self (by decide : 1<2)))
+        have cache : L*(5*L+24)=L*(5*L+16)+8*L :=by ring
+        have nodes : (L+1)*v=L*v+v :=by ring
+        nlinarith [Nat.sub_le (6*L) 2]
+
+attribute [irreducible] buildPartitionTree
 
 /-! ### 7C. Sampling All Scales for One Band and Linearity of Expectation -/
 
 /-- Sample center assignment at a single scale `r : Fin (ellParam t + 1)` on pre-scaled graph
 `Qscaled` (scaled by `H = HParam t`) for anchor `a > 0`. -/
-private noncomputable def sampleOneScale (t : ℕ) (Qscaled : Multigraph) (a : ℝ) (ha : 0 < a)
+private noncomputable def sampleOneScaleReference (t : ℕ) (Qscaled : Multigraph) (a : ℝ) (ha : 0 < a)
     (r : Fin (ellParam t + 1)) : LVComp (Fin Qscaled.n → Fin Qscaled.n) :=
   LVComp.seq (LVComp.ofComp (Comp.doubleReal r.val a)) fun delta =>
   LVComp.seq (uniformFinLV (HParam t) (HParam_pos t)) fun j =>
@@ -1316,6 +1122,29 @@ private noncomputable def sampleOneScale (t : ℕ) (Qscaled : Multigraph) (a : �
       assignCentersScale Qscaled Rscaled hR
     else
       assignCentersScale Qscaled 0 (le_refl 0)
+
+/-- Radius positivity is an erased certificate of the actual additions.
+No real sign test is executed after constructing the radius. -/
+private noncomputable def sampleOneScale (t : ℕ) (Qscaled : Multigraph) (a : ℝ) (ha : 0<a)
+    (r : Fin (ellParam t+1)) : LVComp (Fin Qscaled.n → Fin Qscaled.n) :=
+  let delta := Comp.doubleReal r.val a
+  LVComp.seq (LVComp.ofComp delta) fun _ =>
+  LVComp.seq (uniformFinLV (HParam t) (HParam_pos t)) fun j =>
+    let radius := scaleNatReal (HParam t+j.val) delta.val
+    have nonnegative : 0≤radius.val := by
+      rw [scaleNatReal_val,Comp.doubleReal_val]
+      positivity
+    LVComp.seq (LVComp.ofComp radius) fun _ =>
+      assignCentersScale Qscaled radius.val nonnegative
+
+private theorem sampleOneScale_eq_reference (t : ℕ) (Qscaled : Multigraph) (a : ℝ) (ha : 0<a)
+    (r : Fin (ellParam t+1)) :
+    sampleOneScale t Qscaled a ha r=sampleOneScaleReference t Qscaled a ha r := by
+  have nonnegative : ∀j : Fin (HParam t),
+      0≤((HParam t+j.val : ℕ) : ℝ)*((2:ℝ)^r.val*a) := fun _ =>by positivity
+  unfold sampleOneScale sampleOneScaleReference
+  simp only [LVComp.seq,LVComp.ofComp,PMF.pure_bind,Comp.doubleReal_val,scaleNatReal_val,
+    nonnegative,dite_true]
 
 private theorem sampleOneScale_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t)
     (a : ℝ) (ha : 0 < a) (r : Fin (ellParam t + 1)) :
@@ -1327,8 +1156,8 @@ private theorem sampleOneScale_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (h
         LVComp.pmfMap (fun π => firstCoveringCenter Q.dist (Δ * (1 + (j.val : ℝ) / (HParam t : ℝ))) π)
           (uniformPermPMF Q.n)) ∧
     LVComp.expectedCost (sampleOneScale t Qs a ha r) ≤
-      (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2)) + 200 * (uParam t : ENNReal) := by
-  dsimp only
+      (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2)) + 238 * (uParam t : ENNReal) := by
+  simp only [sampleOneScale_eq_reference]
   set hExp := Nat.clog 2 ((16 * t) ^ 5)
   set Qs := scaleGraphPow2Val Q hExp
   set Δ := (2 : ℝ) ^ r.val * a
@@ -1349,7 +1178,7 @@ private theorem sampleOneScale_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (h
       (Δ * (1 + (j.val : ℝ) / (HParam t : ℝ))) π
     simpa only [Qs, scaleGraphPow2Val, hH_eq] using hsc
   constructor
-  · unfold sampleOneScale
+  · unfold sampleOneScaleReference
     rw [valPMF_seq, valPMF_ofComp, Comp.doubleReal_val, PMF.pure_bind]
     rw [valPMF_seq, valPMF_uniformFinLV]
     congr 1; funext j
@@ -1360,14 +1189,14 @@ private theorem sampleOneScale_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (h
     congr 1; funext π
     congr 1
     exact hfirst_eq j π
-  · unfold sampleOneScale
+  · unfold sampleOneScaleReference
     rw [seq_expectedCost_exact, valPMF_ofComp, Comp.doubleReal_val, tsum_eq_single Δ (by
       intro b hb; rw [PMF.pure_apply, if_neg hb, zero_mul])]
     rw [PMF.pure_apply_self, one_mul]
     rw [seq_expectedCost_exact, valPMF_uniformFinLV]
-    have hc_dbl : LVComp.expectedCost (LVComp.ofComp (Comp.doubleReal r.val a)) = (r.val : ENNReal) := by
+    have hc_dbl : LVComp.expectedCost (LVComp.ofComp (Comp.doubleReal r.val a)) = (5*(r.val : ENNReal)+2) := by
       simp [LVComp.expectedCost, LVComp.ofComp, Comp.doubleReal_cost]
-    have hc_uf : LVComp.expectedCost (uniformFinLV (HParam t) (HParam_pos t)) ≤ 4 :=
+    have hc_uf : LVComp.expectedCost (uniformFinLV (HParam t) (HParam_pos t)) ≤ 14 :=
       uniformFinLV_expectedCost_le (HParam t) (HParam_pos t)
     have hr_le : r.val ≤ 7 * uParam t := by
       have := ellParam_add_one_le ht; omega
@@ -1434,20 +1263,21 @@ private theorem sampleOneScale_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (h
         _ = 1 * _ := by rw [PMF.tsum_coe]
         _ = _ := one_mul _
     rw [hc_dbl]
-    have hrem : (r.val : ENNReal) + (4 + 185 * (uParam t : ENNReal)) ≤ 200 * (uParam t : ENNReal) := by
-      have h1 : r.val + 4 + 185 * uParam t ≤ 200 * uParam t := by omega
-      have h2 : ((r.val + 4 + 185 * uParam t : ℕ) : ENNReal) ≤ ((200 * uParam t : ℕ) : ENNReal) :=
+    have hrem : (5*(r.val : ENNReal)+2) + (14 + 185 * (uParam t : ENNReal)) ≤ 238 * (uParam t : ENNReal) := by
+      have h1 : 5*r.val + 2 + 14 + 185 * uParam t ≤ 238 * uParam t := by omega
+      have h2 : ((5*r.val + 2 + 14 + 185 * uParam t : ℕ) : ENNReal) ≤ ((238 * uParam t : ℕ) : ENNReal) :=
         Nat.cast_le.mpr h1
-      simpa [Nat.cast_add, Nat.cast_mul, add_assoc] using h2
-    calc (r.val : ENNReal) +
+      push_cast at h2
+      convert h2 using 1 <;> ring
+    calc (5*(r.val : ENNReal)+2) +
           (LVComp.expectedCost (uniformFinLV (HParam t) (HParam_pos t)) +
             ∑' j, LVComp.uniformFinPMF (HParam t) (HParam_pos t) j * _)
-        ≤ (r.val : ENNReal) +
-          (4 + (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 185 * (uParam t : ENNReal))) :=
+        ≤ (5*(r.val : ENNReal)+2) +
+          (14 + (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 185 * (uParam t : ENNReal))) :=
           add_le_add le_rfl (add_le_add hc_uf htsum_j)
       _ = 400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) +
-          ((r.val : ENNReal) + (4 + 185 * (uParam t : ENNReal))) := by ring
-      _ ≤ 400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal) :=
+          ((5*(r.val : ENNReal)+2) + (14 + 185 * (uParam t : ENNReal))) := by ring
+      _ ≤ 400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 238 * (uParam t : ENNReal) :=
           add_le_add le_rfl hrem
 
 /-- Support characterization for `LVComp.seq` and `LVComp.ofComp`. -/
@@ -1471,31 +1301,43 @@ private theorem mem_support_seq_iff {α β : Type} (p : LVComp α) (f : α → L
     exact ⟨c2, hc2, rfl⟩
 
 /-- Sample center assignments across the first `k ≤ ellParam t + 1` scales independently. -/
-private noncomputable def sampleScalesAux (t : ℕ) (Qscaled : Multigraph) (a : ℝ) (ha : 0 < a) :
+private noncomputable def sampleScalesReference (t : ℕ) (Qscaled : Multigraph) (a : ℝ) (ha : 0 < a) :
     ∀ (k : ℕ), k ≤ ellParam t + 1 → LVComp (Fin k → Fin Qscaled.n → Fin Qscaled.n)
   | 0, _ => LVComp.ofComp (Comp.pure fun i => Fin.elim0 i)
   | k + 1, hk =>
-    LVComp.seq (sampleScalesAux t Qscaled a ha k (by omega)) fun prev =>
+    LVComp.seq (sampleScalesReference t Qscaled a ha k (by omega)) fun prev =>
     LVComp.seq (sampleOneScale t Qscaled a ha ⟨k, hk⟩) fun cur =>
       LVComp.ofComp (Comp.pure fun r =>
         if hr : r.val < k then prev ⟨r.val, hr⟩ else cur)
 
+private theorem sampleScalesReference_stored (t : ℕ) (Q : Multigraph) (exponent : ℕ)
+    (a : ℝ) (ha : 0<a) (count : ℕ) (bound : count≤ellParam t+1) :
+    sampleScalesReference t (storedScaledRoutingGraph Q (scaleGraphPow2 Q exponent).val rfl) a ha count bound=
+      sampleScalesReference t (scaleGraphPow2Val Q exponent) a ha count bound := by
+  let frame : (weights : Fin Q.m → ℝ) → (∀e,0≤weights e) →
+      LVComp (Fin count → Fin Q.n → Fin Q.n) := fun weights nonneg =>
+    sampleScalesReference t {Q with w:=weights,w_nonneg:=nonneg} a ha count bound
+  exact fixedRoutingWeightFrame_congr frame
+    (storedScaledRoutingWeights_nonneg Q (scaleGraphPow2 Q exponent).val rfl)
+    (fun e =>mul_nonneg (by positivity) (Q.w_nonneg e))
+    (storedScaledRoutingWeights_reference Q exponent)
+
 /-- Linearity of expectation over independently sampled scales, plus expected cost bound. -/
-private theorem sampleScalesAux_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t)
+private theorem sampleScalesReference_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t)
     (a : ℝ) (ha : 0 < a) :
     let hExp := Nat.clog 2 ((16 * t) ^ 5)
     let Qs := scaleGraphPow2Val Q hExp
     ∀ (k : ℕ) (hk : k ≤ ellParam t + 1),
-      (∀ c ∈ (sampleScalesAux t Qs a ha k hk).support, ∀ r : Fin k,
+      (∀ c ∈ (sampleScalesReference t Qs a ha k hk).support, ∀ r : Fin k,
         ∃ (j : Fin (HParam t)) (π : Equiv.Perm (Fin Q.n)),
           c.val r = firstCoveringCenter Q.dist
             (((2 : ℝ) ^ r.val * a) * (1 + (j.val : ℝ) / (HParam t : ℝ))) π) ∧
       (∀ (f : Fin k → (Fin Q.n → Fin Q.n) → ENNReal),
-        (∑' c, sampleScalesAux t Qs a ha k hk c * (∑ r : Fin k, f r (c.val r))) =
+        (∑' c, sampleScalesReference t Qs a ha k hk c * (∑ r : Fin k, f r (c.val r))) =
         ∑ r : Fin k, ∑' cs, sampleOneScale t Qs a ha ⟨r.val, by omega⟩ cs * f r cs.val) ∧
-      LVComp.expectedCost (sampleScalesAux t Qs a ha k hk) ≤
+      LVComp.expectedCost (sampleScalesReference t Qs a ha k hk) ≤
         (k : ENNReal) * (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) +
-          200 * (uParam t : ENNReal)) := by
+          238 * (uParam t : ENNReal)) := by
   dsimp only
   set hExp := Nat.clog 2 ((16 * t) ^ 5)
   set Qs := scaleGraphPow2Val Q hExp
@@ -1503,15 +1345,15 @@ private theorem sampleScalesAux_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (
   induction k with
   | zero =>
     intro hk
-    refine ⟨fun _ _ r => Fin.elim0 r, fun f => by simp [sampleScalesAux], by
-      simp [sampleScalesAux, LVComp.expectedCost, LVComp.ofComp]⟩
+    refine ⟨fun _ _ r => Fin.elim0 r, fun f => by simp [sampleScalesReference], by
+      simp [sampleScalesReference, LVComp.expectedCost, LVComp.ofComp]⟩
   | succ k ih =>
     intro hk
     have hih := ih (by omega)
     have hone := sampleOneScale_spec ht Q hn a ha ⟨k, hk⟩
     refine ⟨?_, ?_, ?_⟩
     · intro c hc r
-      unfold sampleScalesAux at hc
+      unfold sampleScalesReference at hc
       rw [mem_support_seq_iff] at hc
       obtain ⟨c1, hc1, c2, hc2, rfl⟩ := hc
       rw [mem_support_seq_iff] at hc2
@@ -1534,8 +1376,8 @@ private theorem sampleScalesAux_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (
         obtain ⟨π, _, hπ⟩ := hj
         exact ⟨j, π, by simpa using hπ.symm⟩
     · intro f
-      rw [tsum_valPMF_mul (sampleScalesAux t Qs a ha (k + 1) hk) (fun v => ∑ r : Fin (k + 1), f r (v r))]
-      unfold sampleScalesAux
+      rw [tsum_valPMF_mul (sampleScalesReference t Qs a ha (k + 1) hk) (fun v => ∑ r : Fin (k + 1), f r (v r))]
+      unfold sampleScalesReference
       rw [valPMF_seq]
       simp_rw [valPMF_seq, valPMF_ofComp, Comp.pure_val]
       have hbind_sum : ∀ {α β : Type} (p : PMF α) (q : α → PMF β) (g : β → ENNReal),
@@ -1573,17 +1415,17 @@ private theorem sampleScalesAux_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (
         rw [ENNReal.tsum_add, ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
       simp_rw [hstep, mul_add]
       rw [ENNReal.tsum_add, ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
-      rw [← tsum_valPMF_mul (sampleScalesAux t Qs a ha k (by omega)) (fun prev => ∑ r : Fin k, f ⟨r.val, by omega⟩ (prev r)),
+      rw [← tsum_valPMF_mul (sampleScalesReference t Qs a ha k (by omega)) (fun prev => ∑ r : Fin k, f ⟨r.val, by omega⟩ (prev r)),
           ← tsum_valPMF_mul (sampleOneScale t Qs a ha ⟨k, hk⟩) (fun cur => f ⟨k, Nat.lt_succ_self k⟩ cur),
           hih.2.1 (fun r => f ⟨r.val, by omega⟩)]
       rw [Fin.sum_univ_castSucc]
       rfl
-    · unfold sampleScalesAux
+    · unfold sampleScalesReference
       rw [seq_expectedCost_exact]
       have hinner : ∀ prev : Fin k → Fin Q.n → Fin Q.n,
           LVComp.expectedCost (LVComp.seq (sampleOneScale t Qs a ha ⟨k, hk⟩) fun cur =>
             LVComp.ofComp (Comp.pure fun r : Fin (k + 1) => if hr : r.val < k then prev ⟨r.val, hr⟩ else cur)) ≤
-          400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal) := by
+          400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 238 * (uParam t : ENNReal) := by
         intro prev
         rw [seq_expectedCost_exact]
         have hz : ∀ cur : Fin Q.n → Fin Q.n, LVComp.expectedCost (LVComp.ofComp (Comp.pure fun r : Fin (k + 1) =>
@@ -1591,17 +1433,97 @@ private theorem sampleScalesAux_spec {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (
           intro _; simp [LVComp.expectedCost, LVComp.ofComp]
         simp_rw [hz, mul_zero, tsum_zero, add_zero]
         exact hone.2
-      calc _ ≤ LVComp.expectedCost (sampleScalesAux t Qs a ha k (by omega)) +
-              ∑' prev, valPMF (sampleScalesAux t Qs a ha k (by omega)) prev *
-                (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal)) :=
+      calc _ ≤ LVComp.expectedCost (sampleScalesReference t Qs a ha k (by omega)) +
+              ∑' prev, valPMF (sampleScalesReference t Qs a ha k (by omega)) prev *
+                (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 238 * (uParam t : ENNReal)) :=
             add_le_add le_rfl (ENNReal.tsum_le_tsum fun prev => mul_le_mul_of_nonneg_left (hinner prev) zero_le)
-        _ = LVComp.expectedCost (sampleScalesAux t Qs a ha k (by omega)) +
-              (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal)) := by
+        _ = LVComp.expectedCost (sampleScalesReference t Qs a ha k (by omega)) +
+              (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 238 * (uParam t : ENNReal)) := by
             rw [ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
-        _ ≤ (k : ENNReal) * (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal)) +
-              (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal)) :=
+        _ ≤ (k : ENNReal) * (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 238 * (uParam t : ENNReal)) +
+              (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 238 * (uParam t : ENNReal)) :=
             add_le_add hih.2.2 le_rfl
         _ = ((k + 1 : ℕ) : ENNReal) * _ := by push_cast; ring
+
+
+/-- Cached independent scale rows. The recursion in the reference is erased from
+returned data; every row is written into one allocated table. -/
+private noncomputable def sampleScalesAux (t : ℕ) (Q : Multigraph) (a : ℝ) (ha : 0<a)
+    (k : ℕ) (hk : k≤ellParam t+1) : LVComp (Fin k → Fin Q.n → Fin Q.n) :=
+  sampleStoredRows (fun r : Fin k =>sampleOneScale t Q a ha ⟨r.val,lt_of_lt_of_le r.isLt hk⟩) id
+
+private theorem independentScales_reference (t : ℕ) (Q : Multigraph) (a : ℝ) (ha : 0<a)
+    (k : ℕ) (hk : k≤ellParam t+1) :
+    ∀ j (hj : j≤k),
+      independentRows (fun r : Fin k =>sampleOneScale t Q a ha ⟨r.val,lt_of_lt_of_le r.isLt hk⟩) j hj=
+      sampleScalesReference t Q a ha j (hj.trans hk) := by
+  intro j
+  induction j with
+  | zero =>intro hj;rfl
+  | succ j ih =>
+    intro hj
+    simp only [independentRows,sampleScalesReference]
+    rw [ih]
+
+private theorem sampleScalesAux_valPMF (t : ℕ) (Q : Multigraph) (a : ℝ) (ha : 0<a)
+    (k : ℕ) (hk : k≤ellParam t+1) :
+    valPMF (sampleScalesAux t Q a ha k hk)=valPMF (sampleScalesReference t Q a ha k hk) := by
+  rw [sampleScalesAux,sampleStoredRows_valPMF,independentScales_reference t Q a ha k hk k (le_refl k)]
+
+private theorem sampleScalesAux_stored (t : ℕ) (Q : Multigraph) (exponent : ℕ)
+    (a : ℝ) (ha : 0<a) (count : ℕ) (bound : count≤ellParam t+1) :
+    sampleScalesAux t (storedScaledRoutingGraph Q (scaleGraphPow2 Q exponent).val rfl) a ha count bound=
+      sampleScalesAux t (scaleGraphPow2Val Q exponent) a ha count bound := by
+  let frame : (weights : Fin Q.m → ℝ) → (∀e,0≤weights e) →
+      LVComp (Fin count → Fin Q.n → Fin Q.n) := fun weights nonneg =>
+    sampleScalesAux t {Q with w:=weights,w_nonneg:=nonneg} a ha count bound
+  exact fixedRoutingWeightFrame_congr frame
+    (storedScaledRoutingWeights_nonneg Q (scaleGraphPow2 Q exponent).val rfl)
+    (fun e =>mul_nonneg (by positivity) (Q.w_nonneg e))
+    (storedScaledRoutingWeights_reference Q exponent)
+
+private theorem sampleScalesAux_spec {t : ℕ} (ht : 2≤t) (Q : Multigraph) (hn : Q.n≤t)
+    (a : ℝ) (ha : 0<a) :
+    let hExp := Nat.clog 2 ((16*t)^5)
+    let Qs := scaleGraphPow2Val Q hExp
+    ∀ k (hk : k≤ellParam t+1),
+      (∀ c∈(sampleScalesAux t Qs a ha k hk).support,∀ r : Fin k,
+        ∃(j : Fin (HParam t))(π : Equiv.Perm (Fin Q.n)),
+          c.val r=firstCoveringCenter Q.dist
+            (((2:ℝ)^r.val*a)*(1+(j.val:ℝ)/(HParam t:ℝ))) π) ∧
+      (∀ f : Fin k → (Fin Q.n → Fin Q.n) → ENNReal,
+        (∑' c,sampleScalesAux t Qs a ha k hk c*(∑r : Fin k,f r (c.val r)))=
+          ∑r : Fin k,∑' cs,sampleOneScale t Qs a ha ⟨r.val,by omega⟩ cs*f r cs.val) ∧
+      LVComp.expectedCost (sampleScalesAux t Qs a ha k hk)≤
+        (k:ENNReal)*(400*((Q.n+Q.m:ENNReal)*(uParam t:ENNReal)^2)+240*(uParam t:ENNReal)) := by
+  dsimp only
+  intro k hk
+  let Qs := scaleGraphPow2Val Q (Nat.clog 2 ((16*t)^5))
+  have old := sampleScalesReference_spec ht Q hn a ha k hk
+  have same := sampleScalesAux_valPMF t Qs a ha k hk
+  refine ⟨?_,?_,?_⟩
+  · intro c hc r
+    have supported : c.val∈(valPMF (sampleScalesAux t Qs a ha k hk)).support := by
+      exact (LVComp.mem_support_pmfMap_iff (fun x : Comp (Fin k → Fin Q.n → Fin Q.n) =>x.val) _ c.val).mpr ⟨c,hc,rfl⟩
+    rw [same] at supported
+    obtain ⟨previous,hprevious,hvalue⟩ :=
+      (LVComp.mem_support_pmfMap_iff (fun x : Comp (Fin k → Fin Q.n → Fin Q.n) =>x.val) _ c.val).mp supported
+    simpa only [hvalue] using old.1 previous hprevious r
+  · intro f
+    rw [tsum_valPMF_mul (sampleScalesAux t Qs a ha k hk) (fun values =>∑r : Fin k,f r (values r)),same,
+      ←tsum_valPMF_mul (sampleScalesReference t Qs a ha k hk) (fun values =>∑r : Fin k,f r (values r))]
+    exact old.2.1 f
+  · have cost : LVComp.expectedCost (sampleScalesAux t Qs a ha k hk)=
+        LVComp.expectedCost (sampleScalesReference t Qs a ha k hk)+(2*k:ℕ) := by
+      rw [sampleScalesAux,sampleStoredRows_expectedCost,independentScales_reference t Qs a ha k hk k (le_refl k)]
+    rw [cost]
+    have overhead : ((2*k:ℕ):ENNReal)≤(k:ENNReal)*(2*(uParam t:ENNReal)) := by
+      have hu : 1≤uParam t := le_trans (by decide) (uParam_ge_two ht)
+      have h : 2*k≤k*(2*uParam t) := by nlinarith
+      exact_mod_cast h
+    calc _≤(k:ENNReal)*(400*((Q.n+Q.m:ENNReal)*(uParam t:ENNReal)^2)+238*(uParam t:ENNReal))+
+          (k:ENNReal)*(2*(uParam t:ENNReal)) := add_le_add old.2.2 overhead
+      _=_ := by ring
 
 /-- Data produced for a single band `b`: its partition forest, LCA query index, and `L * v`
 upper-bound table. -/
@@ -1612,18 +1534,18 @@ private structure BandIndex (v L : ℕ) where
   table_len : table.length = L * v
 
 /-- Build the randomized FRT partition tree & LCA index for a single band quotient `qd`. -/
-private noncomputable def buildBandIndex {t : ℕ} (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+private noncomputable def buildBandIndexReference {t : ℕ} (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
     (qd : QuotientData S a) : LVComp (BandIndex qd.Q.n (ellParam t + 1)) :=
   let hExp := Nat.clog 2 ((16 * t) ^ 5)
   let scComp := scaleGraphPow2 qd.Q hExp
-  let Qs := scaleGraphPow2Val qd.Q hExp
+  let Qs := storedScaledRoutingGraph qd.Q scComp.val rfl
   LVComp.seq (LVComp.ofComp scComp) fun _ =>
   LVComp.seq (sampleScalesAux t Qs a ha (ellParam t + 1) (le_refl _)) fun centers =>
     let ptComp := buildPartitionTree qd.Q.n (ellParam t + 1) (Nat.succ_pos _) a centers
     let F := ptComp.val.1
     let tbl := ptComp.val.2
     have hlen : tbl.length = (ellParam t + 1) * qd.Q.n := by
-      simp [tbl, ptComp, buildPartitionTree]
+      exact (buildPartitionTree_spec qd.Q.n _ (Nat.succ_pos _) a centers).1
     LVComp.ofComp (
       Comp.bind ptComp fun _ =>
       Comp.bind (buildTreeQueries F) fun tq =>
@@ -1749,11 +1671,11 @@ private theorem top_scale_same_center {t : ℕ} (ht : 2 ≤ t) {S : SampleGraph 
     exact WithTop.coe_le_coe.mpr (by positivity)
   simp only [hfilt, hfilt ▸ hne, ↓reduceDIte]
 
-/-- Support specification of `buildBandIndex`: unconditional upper bound `d + a ≤ Z`. -/
-private theorem buildBandIndex_support {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+/-- Support specification of `buildBandIndexReference`: unconditional upper bound `d + a ≤ Z`. -/
+private theorem buildBandIndexReference_support {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
     (qd : QuotientData S a) :
     let L := ellParam t + 1
-    ∀ c ∈ (buildBandIndex S a ha qd).support,
+    ∀ c ∈ (buildBandIndexReference S a ha qd).support,
       c.val.table.length = L * qd.Q.n ∧
       (∀ idx : Fin (L * qd.Q.n),
         0 < c.val.table[idx.val]'(by rw [c.val.table_len]; exact idx.isLt)) ∧
@@ -1771,12 +1693,13 @@ private theorem buildBandIndex_support {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph
   have hsc := sampleScalesAux_spec ht qd.Q qd.v_le_t a ha L (le_refl L)
   have hH_pos : (0 : ℝ) < (HParam t : ℝ) := by exact_mod_cast (HParam_pos t)
   intro c hc
-  unfold buildBandIndex at hc
+  unfold buildBandIndexReference at hc
   rw [mem_support_seq_iff] at hc
   obtain ⟨c0, hc0, c1, hc1, rfl⟩ := hc
   rw [mem_support_ofComp_iff] at hc0; subst hc0
   rw [mem_support_seq_iff] at hc1
   obtain ⟨c2, hc2, c3, hc3, rfl⟩ := hc1
+  rw [sampleScalesAux_stored] at hc2
   rw [mem_support_ofComp_iff] at hc3; subst hc3
   simp only [Comp.bind_val', Comp.pure_val]
   set centers := c2.val
@@ -1823,13 +1746,13 @@ private theorem buildBandIndex_support {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph
     change d + a ≤ (buildPartitionTree qd.Q.n L (Nat.succ_pos _) a centers).val.2[node.val]'_
     rw [htbl_val]; linarith
 
-/-- Expectation bound of `buildBandIndex`: `E[Z] ≤ 256 * (uParam t)^2 * dS`. -/
-private theorem buildBandIndex_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+/-- Expectation bound of `buildBandIndexReference`: `E[Z] ≤ 256 * (uParam t)^2 * dS`. -/
+private theorem buildBandIndexReference_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
     (qd : QuotientData S a) (x' y' : Fin qd.Q.n) (d dS : ℝ)
     (hxy' : x' ≠ y') (hreach : qd.Q.Reachable x' y') (hd : qd.Q.dist x' y' = (d : WithTop ℝ))
     (ha_le_d : a ≤ d) (hd_le_dS : d ≤ dS) :
     let L := ellParam t + 1
-    (∑' c, buildBandIndex S a ha qd c * ENNReal.ofReal (
+    (∑' c, buildBandIndexReference S a ha qd c * ENNReal.ofReal (
       match c.val.forest.lca ⟨L * qd.Q.n + x'.val, mul_add_lt_succ_mul x'.isLt⟩
                              ⟨L * qd.Q.n + y'.val, mul_add_lt_succ_mul y'.isLt⟩ with
       | none => 0
@@ -1903,7 +1826,7 @@ private theorem buildBandIndex_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : Samp
         _ = ENNReal.ofReal (5 * a) + fSep r0 (centers r0) := by rw [hterm]
         _ ≤ ENNReal.ofReal (5 * a) + ∑ r : Fin L, fSep r (centers r) := add_le_add le_rfl hle_sum
   have hbind_exp :
-      (∑' c, buildBandIndex S a ha qd c * ENNReal.ofReal (
+      (∑' c, buildBandIndexReference S a ha qd c * ENNReal.ofReal (
         match c.val.forest.lca ⟨L * qd.Q.n + x'.val, mul_add_lt_succ_mul x'.isLt⟩
                                ⟨L * qd.Q.n + y'.val, mul_add_lt_succ_mul y'.isLt⟩ with
         | none => 0
@@ -1920,11 +1843,12 @@ private theorem buildBandIndex_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : Samp
                           ⟨L * qd.Q.n + y'.val, mul_add_lt_succ_mul y'.isLt⟩ with
       | none => 0
       | some node => if hlt : node.val < bi.table.length then bi.table[node.val]'hlt else 0)
-    have hts := tsum_valPMF_mul (buildBandIndex S a ha qd) g
+    have hts := tsum_valPMF_mul (buildBandIndexReference S a ha qd) g
     dsimp only [g] at hts
     rw [hts]
-    unfold buildBandIndex
-    rw [valPMF_seq, valPMF_ofComp, scaleGraphPow2_val, PMF.pure_bind, valPMF_seq]
+    unfold buildBandIndexReference
+    rw [valPMF_seq, valPMF_ofComp, PMF.pure_bind, valPMF_seq]
+    rw [sampleScalesAux_stored]
     simp_rw [valPMF_ofComp, Comp.bind_val', Comp.pure_val]
     have hmap : ∀ {α β : Type} (p : PMF α) (φ : α → β) (ψ : β → ENNReal),
         (∑' b, (p.bind fun a => PMF.pure (φ a)) b * ψ b) = ∑' a, p a * ψ (φ a) := by
@@ -2162,30 +2086,32 @@ private theorem buildBandIndex_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : Samp
             · exact le_refl 0)]
     _ ≤ ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS) := ENNReal.ofReal_le_ofReal hsum_real
 
-/-- Expected cost bound of `buildBandIndex`. -/
-private theorem buildBandIndex_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+/-- Expected cost bound of `buildBandIndexReference`. -/
+private theorem buildBandIndexReference_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
     (qd : QuotientData S a) :
-    LVComp.expectedCost (buildBandIndex S a ha qd) ≤
-      20000 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-        1500 * (uParam t : ENNReal) ^ 2 + 1200 := by
+    LVComp.expectedCost (buildBandIndexReference S a ha qd) ≤
+      (20000 * treeQueryOverhead) * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+        (2300 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead) := by
   set L := ellParam t + 1
   set hExp := Nat.clog 2 ((16 * t) ^ 5)
   set Qs := scaleGraphPow2Val qd.Q hExp
   have hsc := sampleScalesAux_spec ht qd.Q qd.v_le_t a ha L (le_refl L)
   have hL_le : L ≤ 7 * uParam t := ellParam_add_one_le ht
   have hu2 : 2 ≤ uParam t := uParam_ge_two ht
-  unfold buildBandIndex
-  rw [seq_expectedCost_exact, valPMF_ofComp, scaleGraphPow2_val, tsum_eq_single Qs (by
-    intro b hb; rw [PMF.pure_apply, if_neg hb, zero_mul])]
+  unfold buildBandIndexReference
+  rw [seq_expectedCost_exact, valPMF_ofComp,
+    tsum_eq_single (scaleGraphPow2 qd.Q hExp).val (by
+      intro b hb; rw [PMF.pure_apply, if_neg hb, zero_mul])]
   rw [PMF.pure_apply_self, one_mul, seq_expectedCost_exact]
+  rw [sampleScalesAux_stored]
   have hc_scale : LVComp.expectedCost (LVComp.ofComp (scaleGraphPow2 qd.Q hExp)) ≤
-      (qd.Q.m : ENNReal) * (30 * (uParam t : ENNReal)) := by
+      (qd.Q.m : ENNReal) * (100 * (uParam t : ENNReal)) := by
     have h1 : LVComp.expectedCost (LVComp.ofComp (scaleGraphPow2 qd.Q hExp)) =
         ((scaleGraphPow2 qd.Q hExp).cost : ENNReal) := by
       simp [LVComp.expectedCost, LVComp.ofComp]
     rw [h1]
     have h2 := scaleGraphPow2_cost_le qd.Q hExp
-    have hhExp : hExp + 1 ≤ 30 * uParam t := by
+    have hhExp : 5*hExp + 3 ≤ 100 * uParam t := by
       have hpow_u : t + 2 ≤ 2 ^ uParam t := Nat.le_pow_clog (by norm_num) (t + 2)
       have h16t : 16 * t ≤ 2 ^ (uParam t + 4) := by rw [pow_add]; norm_num; omega
       have h5 : (16 * t) ^ 5 ≤ 2 ^ (5 * uParam t + 20) := by
@@ -2193,7 +2119,7 @@ private theorem buildBandIndex_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
           _ = 2 ^ (5 * uParam t + 20) := by rw [← pow_mul]; ring_nf
       have hc := Nat.clog_le_of_le_pow h5
       omega
-    have h3 : (scaleGraphPow2 qd.Q hExp).cost ≤ qd.Q.m * (30 * uParam t) :=
+    have h3 : (scaleGraphPow2 qd.Q hExp).cost ≤ qd.Q.m * (100 * uParam t) :=
       h2.trans (Nat.mul_le_mul_left _ hhExp)
     exact_mod_cast h3
   let postTree : (Fin (ellParam t + 1) → Fin Qs.n → Fin Qs.n) → Comp (BandIndex qd.Q.n (ellParam t + 1)) :=
@@ -2207,7 +2133,7 @@ private theorem buildBandIndex_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
         Comp.pure ⟨F, tq, tbl, hlen⟩
   have hc_tree : ∀ centers,
       LVComp.expectedCost (LVComp.ofComp (postTree centers)) ≤
-      9100 * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) + 100 * (uParam t : ENNReal) ^ 2 + 1100 := by
+      (10000 * treeQueryOverhead) * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) + 400 * (uParam t : ENNReal) ^ 2 + (1150 * treeQueryOverhead) := by
     intro centers
     dsimp only [postTree]
     have hof : ∀ {α : Type} (c : Comp α), LVComp.expectedCost (LVComp.ofComp c) = (c.cost : ENNReal) :=
@@ -2218,29 +2144,32 @@ private theorem buildBandIndex_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
     have h2 := buildTreeQueries_cost_le (buildPartitionTree qd.Q.n L (Nat.succ_pos _) a centers).val.1
     have hnat : (buildPartitionTree qd.Q.n L (Nat.succ_pos _) a centers).cost +
         (buildTreeQueries (buildPartitionTree qd.Q.n L (Nat.succ_pos _) a centers).val.1).cost ≤
-        9100 * (qd.Q.n * uParam t) + 100 * (uParam t) ^ 2 + 1100 := by
+        (10000 * treeQueryOverhead) * (qd.Q.n * uParam t) + 400 * (uParam t) ^ 2 + (1150 * treeQueryOverhead) := by
       have hL1 : (L + 1) * qd.Q.n ≤ 8 * (qd.Q.n * uParam t) := by
         have : L + 1 ≤ 8 * uParam t := by omega
         calc (L + 1) * qd.Q.n ≤ (8 * uParam t) * qd.Q.n := Nat.mul_le_mul_right _ this
           _ = 8 * (qd.Q.n * uParam t) := by ring
-      have hL2 : L * (L + 3) ≤ 100 * (uParam t) ^ 2 := by nlinarith
-      have hL3 : 35 * L * qd.Q.n + qd.Q.n ≤ 246 * (qd.Q.n * uParam t) := by
-        have h1' : 35 * L ≤ 245 * uParam t := by omega
-        have h2' : 35 * L * qd.Q.n ≤ 245 * (qd.Q.n * uParam t) := by
-          calc 35 * L * qd.Q.n ≤ (245 * uParam t) * qd.Q.n := Nat.mul_le_mul_right _ h1'
-            _ = 245 * (qd.Q.n * uParam t) := by ring
-        have h3' : qd.Q.n ≤ qd.Q.n * uParam t := Nat.le_mul_of_pos_right _ (by omega)
+      have hL2 : L * (5*L + 24) ≤ 400 * (uParam t) ^ 2 := by nlinarith
+      have hL3 : 160 * L * qd.Q.n + 100 * qd.Q.n ≤ 1170 * (qd.Q.n * uParam t) := by
+        have h1' : 160 * L ≤ 1120 * uParam t := by omega
+        have h2' : 160 * L * qd.Q.n ≤ 1120 * (qd.Q.n * uParam t) := by
+          calc 160 * L * qd.Q.n ≤ (1120 * uParam t) * qd.Q.n := Nat.mul_le_mul_right _ h1'
+            _ = 1120 * (qd.Q.n * uParam t) := by ring
+        have h3' : 100*qd.Q.n≤50*(qd.Q.n*uParam t) := by nlinarith [Nat.le_mul_of_pos_right qd.Q.n (show 0<uParam t by omega)]
         omega
-      have h1100 : 1100 * ((L + 1) * qd.Q.n + 1) ≤ 8800 * (qd.Q.n * uParam t) + 1100 := by
-        have := Nat.mul_le_mul_left 1100 hL1; omega
-      omega
+      have h1100 : (1100 * treeQueryOverhead) * ((L + 1) * qd.Q.n + 1) ≤ (8800 * treeQueryOverhead) * (qd.Q.n * uParam t) + (1100 * treeQueryOverhead) := by
+        have h := Nat.mul_le_mul_left (1100 * treeQueryOverhead) hL1
+        nlinarith only [h]
+      have hscaled := sample_query_overhead_nat (1170 * (qd.Q.n * uParam t))
+      have hconstant := sample_query_overhead_nat 50
+      nlinarith only [h1,h2,hL2,hL3,h1100,hscaled,hconstant]
     exact_mod_cast hnat
   have htsum_tree :
       (∑' centers, valPMF (sampleScalesAux t Qs a ha L (le_refl L)) centers *
         LVComp.expectedCost (LVComp.ofComp (postTree centers))) ≤
-      9100 * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) + 100 * (uParam t : ENNReal) ^ 2 + 1100 := by
+      (10000 * treeQueryOverhead) * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) + 400 * (uParam t : ENNReal) ^ 2 + (1150 * treeQueryOverhead) := by
     calc _ ≤ ∑' centers, valPMF (sampleScalesAux t Qs a ha L (le_refl L)) centers *
-            (9100 * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) + 100 * (uParam t : ENNReal) ^ 2 + 1100) :=
+            ((10000 * treeQueryOverhead) * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) + 400 * (uParam t : ENNReal) ^ 2 + (1150 * treeQueryOverhead)) :=
           ENNReal.tsum_le_tsum fun centers => mul_le_mul_of_nonneg_left (hc_tree centers) zero_le
       _ = _ := by rw [ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
   have hc_sc := hsc.2.2
@@ -2250,34 +2179,228 @@ private theorem buildBandIndex_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
       _ ≤ uParam t * (uParam t) ^ 2 := Nat.mul_le_mul_left _ (by nlinarith)
       _ = (uParam t) ^ 3 := by ring
   have hu3 : (uParam t : ENNReal) ≤ (uParam t : ENNReal) ^ 3 := by exact_mod_cast hu3_nat
-  have h1 : (qd.Q.m : ENNReal) * (30 * (uParam t : ENNReal)) ≤
-      30 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) := by
-    calc (qd.Q.m : ENNReal) * (30 * (uParam t : ENNReal))
-        = 30 * ((qd.Q.m : ENNReal) * (uParam t : ENNReal)) := by ring
-      _ ≤ 30 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) :=
+  have h1 : (qd.Q.m : ENNReal) * (100 * (uParam t : ENNReal)) ≤
+      100 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+    calc (qd.Q.m : ENNReal) * (100 * (uParam t : ENNReal))
+        = 100 * ((qd.Q.m : ENNReal) * (uParam t : ENNReal)) := by ring
+      _ ≤ 100 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) :=
           mul_le_mul_of_nonneg_left (mul_le_mul le_add_self hu3 zero_le zero_le) zero_le
   have h2 : (L : ENNReal) * (400 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) +
-        200 * (uParam t : ENNReal)) ≤
-      2800 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) + 1400 * (uParam t : ENNReal) ^ 2 := by
+        240 * (uParam t : ENNReal)) ≤
+      2800 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) + 1680 * (uParam t : ENNReal) ^ 2 := by
     calc _ ≤ (7 * (uParam t : ENNReal)) *
-            (400 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 200 * (uParam t : ENNReal)) :=
+            (400 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) + 240 * (uParam t : ENNReal)) :=
           mul_le_mul_of_nonneg_right hL_enn zero_le
-      _ = 2800 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) + 1400 * (uParam t : ENNReal) ^ 2 := by
+      _ = 2800 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) + 1680 * (uParam t : ENNReal) ^ 2 := by
           ring
-  have h3 : 9100 * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) ≤
-      9100 * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) :=
+  have h3 : (10000 * treeQueryOverhead) * ((qd.Q.n : ENNReal) * (uParam t : ENNReal)) ≤
+      (10000 * treeQueryOverhead) * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) :=
     mul_le_mul_of_nonneg_left (mul_le_mul le_self_add hu3 zero_le zero_le) zero_le
   set A := (qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3
   set B := (uParam t : ENNReal) ^ 2
   calc LVComp.expectedCost (LVComp.ofComp (scaleGraphPow2 qd.Q hExp)) +
         (LVComp.expectedCost (sampleScalesAux t Qs a ha L (le_refl L)) +
           ∑' centers, valPMF (sampleScalesAux t Qs a ha L (le_refl L)) centers * _)
-      ≤ (30 * A) + ((2800 * A + 1400 * B) + (9100 * A + 100 * B + 1100)) :=
+      ≤ (100 * A) + ((2800 * A + 1680 * B) + ((10000 * treeQueryOverhead) * A + 400 * B + (1150 * treeQueryOverhead))) :=
         add_le_add (hc_scale.trans h1) (add_le_add (hc_sc.trans h2)
           (htsum_tree.trans (add_le_add (add_le_add h3 le_rfl) le_rfl)))
-    _ = 11930 * A + 1500 * B + 1100 := by ring
-    _ ≤ 20000 * A + 1500 * B + 1200 := by
-        refine add_le_add (add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le) le_rfl) (by norm_num)
+    _ ≤ (12900 * treeQueryOverhead) * A + (2080 * treeQueryOverhead) * B + (1150 * treeQueryOverhead) := by
+      calc _ = (2900 * A + 2080 * B) + (treeQueryOverhead : ENNReal) * (10000 * A + 1150) := by ring
+        _ ≤ (treeQueryOverhead : ENNReal) * (2900 * A + 2080 * B) +
+            (treeQueryOverhead : ENNReal) * (10000 * A + 1150) :=
+          add_le_add (sample_query_overhead_enn _) le_rfl
+        _ = _ := by ring
+    _ ≤ (20000 * treeQueryOverhead) * A + (2300 * treeQueryOverhead) * B + (1200 * treeQueryOverhead) := by
+        gcongr <;> norm_num
+
+/-- A power-of-two sampling range reuses the integer H already computed by the
+parameter program. Both run-time bound registers contain that returned word. -/
+private def samplingPowerRange (t H : ℕ) (equal : H=HParam t) : PreparedUniformRange H where
+  size :=H
+  size_eq :=rfl
+  B :=H
+  B_eq :=by rw [equal,HParam,Nat.clog_pow 2 _ (by decide)]
+
+private noncomputable def sampleOneScalePrepared (t H : ℕ) (equal : H=HParam t)
+    (Q : Multigraph) (a : ℝ) (ha : 0<a) (r : Fin (ellParam t+1)) :
+    LVComp (Fin Q.n→Fin Q.n) :=
+  let delta :=Comp.doubleReal r.val a
+  LVComp.seq (LVComp.ofComp delta) fun _ =>
+  LVComp.seq (preparedUniformFinLV (samplingPowerRange t H equal) (by rw [equal];exact HParam_pos t)) fun j =>
+  LVComp.seq (LVComp.ofComp (Comp.emit .wordAdd (H+j.val))) fun multiplier =>
+    let radius :=scaleNatReal multiplier delta.val
+    have nonnegative : 0≤radius.val :=by
+      rw [scaleNatReal_val,Comp.doubleReal_val]
+      positivity
+    LVComp.seq (LVComp.ofComp radius) fun _ =>assignCentersScale Q radius.val nonnegative
+
+private theorem sampleOneScalePrepared_valPMF (t H : ℕ) (equal : H=HParam t)
+    (Q : Multigraph) (a : ℝ) (ha : 0<a) (r : Fin (ellParam t+1)) :
+    valPMF (sampleOneScalePrepared t H equal Q a ha r)=valPMF (sampleOneScale t Q a ha r) :=by
+  subst H
+  unfold sampleOneScalePrepared sampleOneScale
+  rw [preparedUniformFinLV_eq]
+  simp only [valPMF_seq,valPMF_ofComp,Comp.emit_val,PMF.pure_bind]
+
+private theorem sampleOneScalePrepared_cost (t H : ℕ) (equal : H=HParam t)
+    (Q : Multigraph) (a : ℝ) (ha : 0<a) (r : Fin (ellParam t+1)) :
+    LVComp.expectedCost (sampleOneScalePrepared t H equal Q a ha r)=
+      LVComp.expectedCost (sampleOneScale t Q a ha r)+1 :=by
+  subst H
+  unfold sampleOneScalePrepared sampleOneScale
+  rw [preparedUniformFinLV_eq,sampling_seq_ofComp_cost,sampling_seq_ofComp_cost]
+  rw [add_assoc]
+  congr 1
+  apply sampling_seq_cost_increment
+  intro j
+  rw [sampling_seq_ofComp_cost]
+  simp only [Comp.emit_cost,Nat.cast_one,Comp.emit_val]
+  ac_rfl
+
+private noncomputable def buildBandIndexCached {t : ℕ} (parameters : StoredSamplingParameters t)
+    (S : SampleGraph t) (a : ℝ) (ha : 0<a) (qd : QuotientData S a) :
+    LVComp (BandIndex qd.Q.n (ellParam t+1)) :=by
+  let count :=Comp.emit .wordAdd (parameters.lastScale+1)
+  let L :=count.val
+  have count_eq : L=ellParam t+1 :=by simp only [L,count,Comp.emit_val,parameters.lastScale_eq]
+  let scaling :=scaleGraphPow2 qd.Q parameters.scaleExponent
+  let Qs :=storedScaledRoutingGraph qd.Q scaling.val rfl
+  let rows :=sampleStoredRows (fun r : Fin L =>
+    sampleOneScalePrepared t parameters.scaleRange parameters.scaleRange_eq Qs a ha
+      ⟨r.val,by rw [←count_eq];exact r.isLt⟩) id
+  let run : LVComp (BandIndex qd.Q.n L) :=
+    LVComp.seq (LVComp.ofComp count) fun _ =>
+    LVComp.seq (LVComp.ofComp scaling) fun _ =>
+    LVComp.seq rows fun centers =>
+      let tree :=buildPartitionTree qd.Q.n L (by rw [count_eq];omega) a centers
+      LVComp.ofComp (Comp.bind tree fun _ =>
+        Comp.bind (buildTreeQueries tree.val.1) fun index =>
+          Comp.pure ⟨tree.val.1,index,tree.val.2,(buildPartitionTree_spec qd.Q.n L (by rw [count_eq];omega) a centers).1⟩)
+  exact LVComp.seq run fun output =>LVComp.ofComp (Comp.pure
+    (cast (congrArg (BandIndex qd.Q.n) count_eq) output))
+
+private theorem buildBandIndexCached_reference {t : ℕ} (parameters : StoredSamplingParameters t)
+    (S : SampleGraph t) (a : ℝ) (ha : 0<a) (qd : QuotientData S a) :
+    valPMF (buildBandIndexCached parameters S a ha qd)=valPMF (buildBandIndexReference S a ha qd) ∧
+    LVComp.expectedCost (buildBandIndexCached parameters S a ha qd)=
+      LVComp.expectedCost (buildBandIndexReference S a ha qd)+(ellParam t+1:ℕ)+1 :=by
+  cases parameters with
+  | mk te hte we hwe he hhe H hH ell hell =>
+    subst te
+    subst we
+    subst he
+    subst H
+    subst ell
+    let L:=ellParam t+1
+    let scaling:=scaleGraphPow2 qd.Q (Nat.clog 2 ((16*t)^5))
+    let Qs:=storedScaledRoutingGraph qd.Q scaling.val rfl
+    let left : Fin L→LVComp (Fin Qs.n→Fin Qs.n) :=fun r =>
+      sampleOneScalePrepared t (HParam t) rfl Qs a ha r
+    let right : Fin L→LVComp (Fin Qs.n→Fin Qs.n) :=fun r =>sampleOneScale t Qs a ha r
+    have rows_law:=sampleStoredRows_valPMF_congr left right id
+      (fun r =>sampleOneScalePrepared_valPMF t (HParam t) rfl Qs a ha r)
+    have rows_cost:=sampleStoredRows_cost_increment left right id 1
+      (fun r =>sampleOneScalePrepared_cost t (HParam t) rfl Qs a ha r)
+    constructor
+    · unfold buildBandIndexCached buildBandIndexReference
+      simp only [Comp.emit_val,valPMF_seq,valPMF_ofComp,PMF.pure_bind,cast_eq]
+      change _=(_ : PMF (BandIndex qd.Q.n L))
+      rw [rows_law]
+      simp only [sampleScalesAux,valPMF_seq,valPMF_ofComp,PMF.pure_bind,Comp.pure_val,PMF.bind_pure]
+      rfl
+    · unfold buildBandIndexCached buildBandIndexReference
+      rw [sampling_seq_cost_constant _ _ 0 (by
+        intro output;simp only [LVComp.ofComp_expectedCost,Comp.pure_cost,Nat.cast_zero]),add_zero]
+      simp only [sampling_seq_ofComp_cost,Comp.emit_cost,Nat.cast_one,Comp.emit_val,cast_eq]
+      rw [seq_expectedCost_exact,seq_expectedCost_exact]
+      dsimp only [sampleScalesAux]
+      change 1+((scaling.cost:ENNReal)+
+        (LVComp.expectedCost (sampleStoredRows left id)+_)) =
+        (scaling.cost:ENNReal)+(LVComp.expectedCost (sampleStoredRows right id)+_)+(L:ENNReal)+1
+      rw [rows_cost,rows_law]
+      ac_rfl
+
+private noncomputable def buildBandIndex {t : ℕ} (S : SampleGraph t) (a : ℝ) (ha : 0<a)
+    (qd : QuotientData S a) : LVComp (BandIndex qd.Q.n (ellParam t+1)) :=
+  LVComp.seq (LVComp.ofComp (buildStoredSamplingParameters t)) fun parameters =>
+    buildBandIndexCached parameters S a ha qd
+
+private theorem buildBandIndex_valPMF {t : ℕ} (S : SampleGraph t) (a : ℝ) (ha : 0<a)
+    (qd : QuotientData S a) :
+    valPMF (buildBandIndex S a ha qd)=valPMF (buildBandIndexReference S a ha qd) :=by
+  unfold buildBandIndex
+  rw [valPMF_seq,valPMF_ofComp,PMF.pure_bind]
+  exact (buildBandIndexCached_reference _ S a ha qd).1
+
+private theorem buildBandIndex_support {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+    (qd : QuotientData S a) :
+    let L := ellParam t + 1
+    ∀ c ∈ (buildBandIndex S a ha qd).support,
+      c.val.table.length = L * qd.Q.n ∧
+      (∀ idx : Fin (L * qd.Q.n),
+        0 < c.val.table[idx.val]'(by rw [c.val.table_len]; exact idx.isLt)) ∧
+      (∀ (x y : Fin t) (x' y' : Fin qd.Q.n) (d : ℝ),
+        x' ≠ y' → qd.Q.Reachable x' y' → qd.Q.dist x' y' = (d : WithTop ℝ) →
+        ∃ node : Fin ((L + 1) * qd.Q.n),
+          c.val.forest.lca ⟨L * qd.Q.n + x'.val, mul_add_lt_succ_mul x'.isLt⟩
+                           ⟨L * qd.Q.n + y'.val, mul_add_lt_succ_mul y'.isLt⟩ = some node ∧
+          ∃ hlt : node.val < L * qd.Q.n,
+            d + a ≤ c.val.table[node.val]'(by rw [c.val.table_len]; exact hlt)) :=by
+  dsimp only
+  intro computation supported
+  obtain ⟨reference,member,equal⟩:=sampling_support_reference _ _
+    (buildBandIndex_valPMF S a ha qd) computation supported
+  have spec:=buildBandIndexReference_support ht S a ha qd reference member
+  simpa only [equal] using spec
+
+private theorem buildBandIndex_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+    (qd : QuotientData S a) (x' y' : Fin qd.Q.n) (d dS : ℝ)
+    (hxy' : x' ≠ y') (hreach : qd.Q.Reachable x' y') (hd : qd.Q.dist x' y' = (d : WithTop ℝ))
+    (ha_le_d : a ≤ d) (hd_le_dS : d ≤ dS) :
+    let L := ellParam t + 1
+    (∑' c, buildBandIndex S a ha qd c * ENNReal.ofReal (
+      match c.val.forest.lca ⟨L * qd.Q.n + x'.val, mul_add_lt_succ_mul x'.isLt⟩
+                             ⟨L * qd.Q.n + y'.val, mul_add_lt_succ_mul y'.isLt⟩ with
+      | none => 0
+      | some node =>
+        if hlt : node.val < c.val.table.length then c.val.table[node.val]'hlt else 0)) ≤
+    ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS) :=by
+  dsimp only
+  let value : BandIndex qd.Q.n (ellParam t+1)→ENNReal :=fun band =>
+    ENNReal.ofReal (match band.forest.lca
+      ⟨(ellParam t+1)*qd.Q.n+x'.val,mul_add_lt_succ_mul x'.isLt⟩
+      ⟨(ellParam t+1)*qd.Q.n+y'.val,mul_add_lt_succ_mul y'.isLt⟩ with
+      | none =>0
+      | some node =>if hlt : node.val<band.table.length then band.table[node.val]'hlt else 0)
+  change (∑' c,buildBandIndex S a ha qd c*value c.val)≤_
+  rw [tsum_valPMF_mul _ value,buildBandIndex_valPMF,←tsum_valPMF_mul _ value]
+  exact buildBandIndexReference_expected_bound ht S a ha qd x' y' d dS hxy' hreach hd ha_le_d hd_le_dS
+
+private theorem buildBandIndex_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) (a : ℝ) (ha : 0 < a)
+    (qd : QuotientData S a) :
+    LVComp.expectedCost (buildBandIndex S a ha qd) ≤
+      (20000 * treeQueryOverhead) * ((qd.Q.n + qd.Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+        (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead) :=by
+  unfold buildBandIndex
+  rw [sampling_seq_ofComp_cost,(buildBandIndexCached_reference _ S a ha qd).2]
+  have old:=buildBandIndexReference_expectedCost_le ht S a ha qd
+  have hsetup:=buildStoredSamplingParameters_cost t ht
+  have hL:=ellParam_add_one_le ht
+  have hu:=uParam_ge_two ht
+  have overheadNat : (buildStoredSamplingParameters t).cost+(ellParam t+1)+1≤600*(uParam t)^2 :=by
+    nlinarith only [hsetup,hL,hu]
+  have overhead : (((buildStoredSamplingParameters t).cost+(ellParam t+1)+1:ℕ):ENNReal)≤
+      (600*(uParam t:ENNReal)^2) :=by exact_mod_cast overheadNat
+  have scaled:=sample_query_overhead_enn (600*(uParam t:ENNReal)^2)
+  calc _=LVComp.expectedCost (buildBandIndexReference S a ha qd)+
+      (((buildStoredSamplingParameters t).cost+(ellParam t+1)+1:ℕ):ENNReal) :=by push_cast;ring
+    _≤((20000*treeQueryOverhead)*((qd.Q.n+qd.Q.m:ENNReal)*(uParam t:ENNReal)^3)+
+        (2300*treeQueryOverhead)*(uParam t:ENNReal)^2+(1200*treeQueryOverhead))+
+        600*(uParam t:ENNReal)^2 :=add_le_add old overhead
+    _≤((20000*treeQueryOverhead)*((qd.Q.n+qd.Q.m:ENNReal)*(uParam t:ENNReal)^3)+
+        (2300*treeQueryOverhead)*(uParam t:ENNReal)^2+(1200*treeQueryOverhead))+
+        (treeQueryOverhead:ENNReal)*(600*(uParam t:ENNReal)^2) :=add_le_add le_rfl scaled
+    _=_ :=by ring
 
 /-! ### 7D. Algorithm 5 (`estimateSample`) and Lemma 6.7 (`estimateSample_spec`) -/
 
@@ -2295,14 +2418,14 @@ noncomputable def EstimateOutput.boundOf {h : ℕ} (out : EstimateOutput h) (i :
   | some idx => out.table[idx.val]'idx.isLt
 
 /-- Build `BandIndex`es for bands `0 .. k - 1` independently in `LVComp`. -/
-private noncomputable def buildAllBandIndices {t : ℕ} (S : SampleGraph t)
+private noncomputable def buildAllBandIndicesReference {t : ℕ} (S : SampleGraph t)
     (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
     (qds : ∀ b : Fin anchors.length, QuotientData S anchors[b.val]) :
     ∀ (k : ℕ), k ≤ anchors.length →
       LVComp (∀ b : Fin anchors.length, b.val < k → BandIndex (qds b).Q.n (ellParam t + 1))
   | 0, _ => LVComp.ofComp (Comp.pure fun _ h => absurd h (Nat.not_lt_zero _))
   | k + 1, hk =>
-    LVComp.seq (buildAllBandIndices S anchors hpos qds k (by omega)) fun prev =>
+    LVComp.seq (buildAllBandIndicesReference S anchors hpos qds k (by omega)) fun prev =>
     LVComp.seq (buildBandIndex S anchors[k] (hpos _ (List.getElem_mem hk)) (qds ⟨k, hk⟩)) fun cur =>
       LVComp.ofComp (Comp.pure fun b hb =>
         if hlt : b.val < k then prev b hlt
@@ -2310,11 +2433,11 @@ private noncomputable def buildAllBandIndices {t : ℕ} (S : SampleGraph t)
           have heq : b = ⟨k, hk⟩ := Fin.ext (by dsimp; omega)
           cast (by rw [heq]) cur)
 
-private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+private theorem buildAllBandIndicesReference_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
     (qds : ∀ b : Fin anchors.length, QuotientData S anchors[b.val]) :
     ∀ (k : ℕ) (hk : k ≤ anchors.length),
-      let p := buildAllBandIndices S anchors hpos qds k hk
+      let p := buildAllBandIndicesReference S anchors hpos qds k hk
       -- (1) Marginal projection of any single band `b < k` equals `valPMF (buildBandIndex ... b)`!
       (∀ (b : Fin anchors.length) (hb : b.val < k),
         LVComp.pmfMap (fun arr => arr b hb) (valPMF p) =
@@ -2323,15 +2446,15 @@ private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGra
       LVComp.expectedCost p ≤
         ∑ b : Fin anchors.length,
           if b.val < k then
-            20000 * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-              1500 * (uParam t : ENNReal) ^ 2 + 1200
+            (20000 * treeQueryOverhead) * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+              (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
           else 0 := by
   intro k
   induction k with
   | zero =>
     intro hk
     refine ⟨fun _ hb => absurd hb (Nat.not_lt_zero _), by
-      simp [buildAllBandIndices, LVComp.expectedCost, LVComp.ofComp]⟩
+      simp [buildAllBandIndicesReference, LVComp.expectedCost, LVComp.ofComp]⟩
   | succ k ih =>
     intro hk
     have hih := ih (by omega)
@@ -2340,7 +2463,7 @@ private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGra
     let CurT := BandIndex (qds ⟨k, hk⟩).Q.n (ellParam t + 1)
     refine ⟨?_, ?_⟩
     · intro b hb
-      unfold buildAllBandIndices
+      unfold buildAllBandIndicesReference
       rw [valPMF_seq]
       simp_rw [valPMF_seq, valPMF_ofComp, Comp.pure_val]
       dsimp only [LVComp.pmfMap]
@@ -2385,7 +2508,7 @@ private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGra
         simp_rw [hconst]
         ext y
         rw [PMF.bind_apply, ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
-    · unfold buildAllBandIndices
+    · unfold buildAllBandIndicesReference
       rw [seq_expectedCost_exact]
       have hinner : ∀ prev : PrevT,
           LVComp.expectedCost (LVComp.seq
@@ -2393,8 +2516,8 @@ private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGra
               LVComp.ofComp (Comp.pure fun (b : Fin anchors.length) (hb : b.val < k + 1) =>
                 if hlt : b.val < k then prev b hlt
                 else cast (by rw [show b = ⟨k, hk⟩ from Fin.ext (by dsimp; omega)]) cur)) ≤
-          20000 * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-            1500 * (uParam t : ENNReal) ^ 2 + 1200 := by
+          (20000 * treeQueryOverhead) * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+            (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead) := by
         intro prev
         rw [seq_expectedCost_exact]
         have hz : ∀ cur : CurT, LVComp.expectedCost (LVComp.ofComp (Comp.pure fun (b : Fin anchors.length) (hb : b.val < k + 1) =>
@@ -2406,28 +2529,28 @@ private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGra
       have hsum_step :
           (∑ b : Fin anchors.length,
             if b.val < k + 1 then
-              20000 * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-                1500 * (uParam t : ENNReal) ^ 2 + 1200
+              (20000 * treeQueryOverhead) * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+                (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
             else 0) =
           (∑ b : Fin anchors.length,
             if b.val < k then
-              20000 * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-                1500 * (uParam t : ENNReal) ^ 2 + 1200
+              (20000 * treeQueryOverhead) * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+                (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
             else 0) +
-          (20000 * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-            1500 * (uParam t : ENNReal) ^ 2 + 1200) := by
+          ((20000 * treeQueryOverhead) * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+            (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)) := by
         have hsp : ∀ b : Fin anchors.length,
             (if b.val < k + 1 then
-              20000 * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-                1500 * (uParam t : ENNReal) ^ 2 + 1200
+              (20000 * treeQueryOverhead) * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+                (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
              else 0) =
             (if b.val < k then
-              20000 * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-                1500 * (uParam t : ENNReal) ^ 2 + 1200
+              (20000 * treeQueryOverhead) * (((qds b).Q.n + (qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+                (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
              else 0) +
             (if b = ⟨k, hk⟩ then
-              20000 * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-                1500 * (uParam t : ENNReal) ^ 2 + 1200
+              (20000 * treeQueryOverhead) * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+                (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
              else 0) := by
           intro b
           by_cases hlt : b.val < k
@@ -2442,31 +2565,84 @@ private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGra
               simp [hlt, heq, hnot1]
         simp_rw [hsp]; rw [Finset.sum_add_distrib]; simp
       rw [hsum_step]
-      calc _ ≤ LVComp.expectedCost (buildAllBandIndices S anchors hpos qds k (by omega)) +
-              ∑' prev, valPMF (buildAllBandIndices S anchors hpos qds k (by omega)) prev *
-                (20000 * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-                  1500 * (uParam t : ENNReal) ^ 2 + 1200) :=
+      calc _ ≤ LVComp.expectedCost (buildAllBandIndicesReference S anchors hpos qds k (by omega)) +
+              ∑' prev, valPMF (buildAllBandIndicesReference S anchors hpos qds k (by omega)) prev *
+                ((20000 * treeQueryOverhead) * (((qds ⟨k, hk⟩).Q.n + (qds ⟨k, hk⟩).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+                  (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)) :=
             add_le_add le_rfl (ENNReal.tsum_le_tsum fun prev => mul_le_mul_of_nonneg_left (hinner prev) zero_le)
-        _ = LVComp.expectedCost (buildAllBandIndices S anchors hpos qds k (by omega)) + _ := by
+        _ = LVComp.expectedCost (buildAllBandIndicesReference S anchors hpos qds k (by omega)) + _ := by
             rw [ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
         _ ≤ _ := add_le_add hih.2 le_rfl
 
+
+private noncomputable def buildAllBandIndices {t : ℕ} (S : SampleGraph t)
+    (anchors : List ℝ) (hpos : ∀ a∈anchors,0<a)
+    (qds : ∀b : Fin anchors.length,QuotientData S anchors[b.val])
+    (k : ℕ) (hk : k≤anchors.length) :
+    LVComp (∀b : Fin anchors.length,b.val<k → BandIndex (qds b).Q.n (ellParam t+1)) :=
+  sampleStoredDependentRowsPrefix (fun b : Fin anchors.length =>
+    buildBandIndex S anchors[b.val] (hpos _ (List.getElem_mem b.isLt)) (qds b)) k hk
+
+private theorem independentBands_reference {t : ℕ} (S : SampleGraph t)
+    (anchors : List ℝ) (hpos : ∀a∈anchors,0<a)
+    (qds : ∀b : Fin anchors.length,QuotientData S anchors[b.val]) :
+    ∀k (hk : k≤anchors.length),
+      independentDependentRows (fun b : Fin anchors.length =>
+        buildBandIndex S anchors[b.val] (hpos _ (List.getElem_mem b.isLt)) (qds b)) k hk=
+      buildAllBandIndicesReference S anchors hpos qds k hk := by
+  intro k
+  induction k with
+  | zero =>intro hk;rfl
+  | succ k ih =>
+    intro hk
+    simp only [independentDependentRows,buildAllBandIndicesReference]
+    rw [ih]
+
+private theorem buildAllBandIndices_valPMF {t : ℕ} (S : SampleGraph t)
+    (anchors : List ℝ) (hpos : ∀a∈anchors,0<a)
+    (qds : ∀b : Fin anchors.length,QuotientData S anchors[b.val])
+    (k : ℕ) (hk : k≤anchors.length) :
+    valPMF (buildAllBandIndices S anchors hpos qds k hk)=
+      valPMF (buildAllBandIndicesReference S anchors hpos qds k hk) := by
+  rw [buildAllBandIndices,sampleStoredDependentRowsPrefix_valPMF,independentBands_reference S anchors hpos qds k hk]
+
+private theorem buildAllBandIndices_spec {t : ℕ} (ht : 2≤t) (S : SampleGraph t)
+    (anchors : List ℝ) (hpos : ∀a∈anchors,0<a)
+    (qds : ∀b : Fin anchors.length,QuotientData S anchors[b.val]) :
+    ∀k (hk : k≤anchors.length),
+      let p := buildAllBandIndices S anchors hpos qds k hk
+      (∀(b : Fin anchors.length)(hb : b.val<k),
+        LVComp.pmfMap (fun arr =>arr b hb) (valPMF p)=
+          valPMF (buildBandIndex S anchors[b.val] (hpos _ (List.getElem_mem b.isLt)) (qds b))) ∧
+      LVComp.expectedCost p≤
+        (∑b : Fin anchors.length,if b.val<k then
+          (20000*treeQueryOverhead)*(((qds b).Q.n+(qds b).Q.m:ENNReal)*(uParam t:ENNReal)^3)+
+            (2900*treeQueryOverhead)*(uParam t:ENNReal)^2+(1200*treeQueryOverhead)
+          else 0)+(anchors.length+k:ℕ) := by
+  intro k hk
+  dsimp only
+  have old := buildAllBandIndicesReference_spec ht S anchors hpos qds k hk
+  refine ⟨?_,?_⟩
+  · simpa only [buildAllBandIndices_valPMF] using old.1
+  · rw [buildAllBandIndices,sampleStoredDependentRowsPrefix_expectedCost,independentBands_reference S anchors hpos qds k hk]
+    exact add_le_add old.2 le_rfl
+
 /-- Concatenate band tables into a single flat table `fullTable : List ℝ` together with
 per-band offsets `offsets : Fin B → ℕ`, in `O(B + fullTable.length)` operations. -/
-private def concatTables {B : ℕ} (tbls : Fin B → List ℝ) :
+private def concatTablesReference {B : ℕ} (tbls : Fin B → List ℝ) :
     Comp (List ℝ × (Fin B → ℕ)) :=
   let full : List ℝ := (List.finRange B).flatMap tbls
   let offs : Fin B → ℕ := fun b =>
     ((List.finRange B).take b.val |>.map (fun i => (tbls i).length)).sum
   Comp.emitN .arrayWrite (2 * B + full.length) (full, offs)
 
-private theorem concatTables_spec {B : ℕ} (tbls : Fin B → List ℝ) :
-    let res := (concatTables tbls).val
+private theorem concatTablesReference_spec {B : ℕ} (tbls : Fin B → List ℝ) :
+    let res := (concatTablesReference tbls).val
     res.1.length = ∑ b : Fin B, (tbls b).length ∧
     (∀ (b : Fin B) (i : ℕ) (hi : i < (tbls b).length),
       ∃ hlt : res.2 b + i < res.1.length,
         res.1[res.2 b + i]'hlt = (tbls b)[i]'hi) ∧
-    (concatTables tbls).cost ≤ 2 * B + ∑ b : Fin B, (tbls b).length := by
+    (concatTablesReference tbls).cost ≤ 2 * B + ∑ b : Fin B, (tbls b).length := by
   -- Helper: indexing into `l.flatMap f` at split point `b`.
   have hlen : ((List.finRange B).flatMap tbls).length = ∑ b : Fin B, (tbls b).length := by
     rw [List.length_flatMap]
@@ -2511,13 +2687,35 @@ private theorem concatTables_spec {B : ℕ} (tbls : Fin B → List ℝ) :
     have hres := hget_app (((List.finRange B).take b.val).flatMap tbls) (tbls b)
       (((List.finRange B).drop (b.val + 1)).flatMap tbls) i hi
     simpa only [hfm, hpre_len] using hres
-  unfold concatTables
+  unfold concatTablesReference
   simp only [Comp.emitN_val, Comp.emitN_cost]
   exact ⟨hlen, hget, by rw [hlen]⟩
 
+
+private noncomputable def concatTables {B : ℕ} (tbls : Fin B → List ℝ) :
+    Comp (List ℝ×(Fin B → ℕ)) := buildStoredConcatTables tbls
+
+private theorem concatTables_spec {B : ℕ} (tbls : Fin B → List ℝ) :
+    let res := (concatTables tbls).val
+    res.1.length = ∑ b : Fin B, (tbls b).length ∧
+    (∀ (b : Fin B) (i : ℕ) (hi : i < (tbls b).length),
+      ∃ hlt : res.2 b + i < res.1.length,
+        res.1[res.2 b + i]'hlt = (tbls b)[i]'hi) ∧
+    (concatTables tbls).cost ≤ 5 * B + 3 * (∑ b : Fin B, (tbls b).length) + 1 := by
+  have same : (concatTables tbls).val=(concatTablesReference tbls).val := by
+    simpa only [concatTables,concatTablesReference,Comp.emitN_val] using buildStoredConcatTables_val tbls
+  have old :=concatTablesReference_spec tbls
+  dsimp only at old ⊢
+  refine ⟨?_,?_,?_⟩
+  · simpa only [same] using old.1
+  · simpa only [same] using old.2.1
+  · have length :=old.1
+    change ((List.finRange B).flatMap tbls).length=_ at length
+    rw [concatTables,buildStoredConcatTables_cost,length]
+
 /-- Answer all `h` distinct-endpoint demands `Q` in `O(h)` operations using the merge-forest LCA
 index and per-band partition-tree LCA indices. -/
-private noncomputable def answerDemandsAux {t B : ℕ} (L : ℕ)
+private noncomputable def answerDemandsReference {t B : ℕ} (L : ℕ)
     (mergeF : RootedForest (2 * t)) (mergeIdx : TreeQueryIndex mergeF)
     (mergeBand : Fin (2 * t) → ℕ)
     (qds_n : Fin B → ℕ)
@@ -2530,7 +2728,7 @@ private noncomputable def answerDemandsAux {t B : ℕ} (L : ℕ)
       Comp (Fin k → Option (Fin fullTable.length))
   | 0, _ => Comp.pure (fun i => Fin.elim0 i)
   | k + 1, hk =>
-    Comp.bind (answerDemandsAux L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets Q k (by omega)) fun prev =>
+    Comp.bind (answerDemandsReference L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets Q k (by omega)) fun prev =>
     let p := Q[k]'(by omega)
     Comp.bind (mergeIdx.queryLCA ⟨p.1.val, by have := p.1.isLt; omega⟩ ⟨p.2.val, by have := p.2.isLt; omega⟩) fun mOpt =>
     match mOpt with
@@ -2558,6 +2756,140 @@ private noncomputable def answerDemandsAux {t B : ℕ} (L : ℕ)
           Comp.pure (fun i => if hi : i.val < k then prev ⟨i.val, hi⟩ else none)
       else
         Comp.pure (fun i => if hi : i.val < k then prev ⟨i.val, hi⟩ else none)
+
+private theorem answerDemandsReference_spec {t B : ℕ} (L : ℕ)
+    (mergeF : RootedForest (2 * t)) (mergeIdx : TreeQueryIndex mergeF)
+    (mergeBand : Fin (2 * t) → ℕ)
+    (qds_n : Fin B → ℕ)
+    (compMaps : ∀ b : Fin B, Fin t → Option (Fin (qds_n b)))
+    (bandIdxs : ∀ b : Fin B, BandIndex (qds_n b) L)
+    (fullTable : List ℝ)
+    (offsets : Fin B → ℕ)
+    (Q : List (Fin t × Fin t)) :
+    ∀ (k : ℕ) (hk : k ≤ Q.length),
+      let res := (answerDemandsReference L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets Q k hk).val
+      (∀ i : Fin k,
+        let p := Q[i.val]'(by omega)
+        res i =
+          match mergeF.lca ⟨p.1.val, by have := p.1.isLt; omega⟩ ⟨p.2.val, by have := p.2.isLt; omega⟩ with
+          | none => none
+          | some m =>
+            if hb : mergeBand m < B then
+              let b : Fin B := ⟨mergeBand m, hb⟩
+              match compMaps b p.1, compMaps b p.2 with
+              | some x', some y' =>
+                match (bandIdxs b).forest.lca
+                    ⟨L * qds_n b + x'.val, mul_add_lt_succ_mul x'.isLt⟩
+                    ⟨L * qds_n b + y'.val, mul_add_lt_succ_mul y'.isLt⟩ with
+                | none => none
+                | some node =>
+                  if hlt : offsets b + node.val < fullTable.length then
+                    some ⟨offsets b + node.val, hlt⟩
+                  else none
+              | _, _ => none
+            else none) ∧
+      (answerDemandsReference L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets Q k hk).cost ≤
+        (45 * treeQueryOverhead) * k := by
+  intro k
+  induction k with
+  | zero => intro _; simp [answerDemandsReference]
+  | succ k ih =>
+    intro hk
+    have hih := ih (by omega)
+    have hq1_val := mergeIdx.queryLCA_val
+      ⟨(Q[k]'(by omega)).1.val, by have := (Q[k]'(by omega)).1.isLt; omega⟩
+      ⟨(Q[k]'(by omega)).2.val, by have := (Q[k]'(by omega)).2.isLt; omega⟩
+    have hq1_c := mergeIdx.queryLCA_cost_le
+      ⟨(Q[k]'(by omega)).1.val, by have := (Q[k]'(by omega)).1.isLt; omega⟩
+      ⟨(Q[k]'(by omega)).2.val, by have := (Q[k]'(by omega)).2.isLt; omega⟩
+    dsimp only
+    unfold answerDemandsReference
+    simp only [Comp.bind_val', Comp.bind_cost', hq1_val]
+    cases hm : mergeF.lca
+        ⟨(Q[k]'(by omega)).1.val, by have := (Q[k]'(by omega)).1.isLt; omega⟩
+        ⟨(Q[k]'(by omega)).2.val, by have := (Q[k]'(by omega)).2.isLt; omega⟩ with
+    | none =>
+      simp only [Comp.pure_val, Comp.pure_cost, add_zero]
+      refine ⟨fun i => ?_, by have hh := hih.2; have hk := treeQueryOverhead_pos; simp only [Nat.mul_add,Nat.mul_one]; omega⟩
+      by_cases hi : i.val < k
+      · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
+      · have hieq : i.val = k := by omega
+        simp only [hi, ↓reduceDIte, hieq]; rw [hm, dif_neg (Nat.lt_irrefl k)]
+    | some m =>
+      by_cases hb : mergeBand m < B
+      · simp only [hb, ↓reduceDIte]
+        let b : Fin B := ⟨mergeBand m, hb⟩
+        cases hx : compMaps b (Q[k]'(by omega)).1 with
+        | none =>
+          simp only [Comp.pure_val, Comp.pure_cost, add_zero]
+          refine ⟨fun i => ?_, by have hh := hih.2; have hk := treeQueryOverhead_pos; simp only [Nat.mul_add,Nat.mul_one]; omega⟩
+          by_cases hi : i.val < k
+          · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
+          · have hieq : i.val = k := by omega
+            simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp [hb, b, hx]
+        | some x' =>
+          cases hy : compMaps b (Q[k]'(by omega)).2 with
+          | none =>
+            simp only [Comp.pure_val, Comp.pure_cost, add_zero]
+            refine ⟨fun i => ?_, by have hh := hih.2; have hk := treeQueryOverhead_pos; simp only [Nat.mul_add,Nat.mul_one]; omega⟩
+            by_cases hi : i.val < k
+            · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
+            · have hieq : i.val = k := by omega
+              simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp [hb, b, hx, hy]
+          | some y' =>
+            have hq2_val := (bandIdxs b).tq.queryLCA_val
+              ⟨L * qds_n b + x'.val, mul_add_lt_succ_mul x'.isLt⟩
+              ⟨L * qds_n b + y'.val, mul_add_lt_succ_mul y'.isLt⟩
+            have hq2_c := (bandIdxs b).tq.queryLCA_cost_le
+              ⟨L * qds_n b + x'.val, mul_add_lt_succ_mul x'.isLt⟩
+              ⟨L * qds_n b + y'.val, mul_add_lt_succ_mul y'.isLt⟩
+            dsimp only [b] at hq2_val hq2_c
+            simp only [Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost, hq2_val]
+            refine ⟨fun i => ?_, by have hh := hih.2; have hk := treeQueryOverhead_pos; simp only [Nat.mul_add,Nat.mul_one]; omega⟩
+            by_cases hi : i.val < k
+            · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
+            · have hieq : i.val = k := by omega
+              simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp only [hb, ↓reduceDIte]
+              dsimp only [b] at hx hy ⊢
+              rw [hx, hy, dif_neg (Nat.lt_irrefl k)]
+      · simp only [hb, ↓reduceDIte, Comp.pure_val, Comp.pure_cost, add_zero]
+        refine ⟨fun i => ?_, by have hh := hih.2; have hk := treeQueryOverhead_pos; simp only [Nat.mul_add,Nat.mul_one]; omega⟩
+        by_cases hi : i.val < k
+        · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
+        · have hieq : i.val = k := by omega
+          simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp [hb]
+
+
+/-- A single-demand query has no growing functional view. Scalar routing metadata
+reads are charged in addition to both indexed LCA operations. -/
+private noncomputable def answerOneStoredDemand {t B : ℕ} (L : ℕ)
+    (mergeF : RootedForest (2*t)) (mergeIdx : TreeQueryIndex mergeF)
+    (mergeBand : Fin (2*t) → ℕ) (qds_n : Fin B → ℕ)
+    (compMaps : ∀b : Fin B,Fin t → Option (Fin (qds_n b)))
+    (bandIdxs : ∀b : Fin B,BandIndex (qds_n b) L)
+    (fullTable : List ℝ) (offsets : Fin B → ℕ) (pair : Fin t×Fin t) :
+    Comp (Option (Fin fullTable.length)) :=
+  Comp.bind (Comp.emitN .arrayRead 8 pair) fun pair =>
+  Comp.bind (answerDemandsReference L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs
+    fullTable offsets [pair] 1 (by simp)) fun row =>Comp.pure (row 0)
+
+private noncomputable def answerDemandsAux {t B : ℕ} (L : ℕ)
+    (mergeF : RootedForest (2*t)) (mergeIdx : TreeQueryIndex mergeF)
+    (mergeBand : Fin (2*t) → ℕ) (qds_n : Fin B → ℕ)
+    (compMaps : ∀b : Fin B,Fin t → Option (Fin (qds_n b)))
+    (bandIdxs : ∀b : Fin B,BandIndex (qds_n b) L)
+    (fullTable : List ℝ) (offsets : Fin B → ℕ) (Q : List (Fin t×Fin t))
+    (k : ℕ) (hk : k≤Q.length) : Comp (Fin k → Option (Fin fullTable.length)) := by
+  by_cases hz : k=0
+  · subst k
+    exact Comp.pure fun i =>Fin.elim0 i
+  · let input := buildSampleInputPrefix Q k hk
+    have size : input.val.val.size=k := by
+      have h :=congrArg List.length input.val.property
+      simpa only [Array.length_toList,List.length_take,Nat.min_eq_left hk] using h
+    exact Comp.bind input fun _ =>buildDependentTable (fun i : Fin k =>
+      Comp.bind (Comp.emit .arrayRead (input.val.val[i.val]'(by rw [size];exact i.isLt))) fun pair =>
+        answerOneStoredDemand L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets pair)
 
 private theorem answerDemandsAux_spec {t B : ℕ} (L : ℕ)
     (mergeF : RootedForest (2 * t)) (mergeIdx : TreeQueryIndex mergeF)
@@ -2591,103 +2923,54 @@ private theorem answerDemandsAux_spec {t B : ℕ} (L : ℕ)
               | _, _ => none
             else none) ∧
       (answerDemandsAux L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets Q k hk).cost ≤
-        45 * k := by
-  intro k
-  induction k with
-  | zero => intro _; simp [answerDemandsAux]
-  | succ k ih =>
-    intro hk
-    have hih := ih (by omega)
-    have hq1_val := mergeIdx.queryLCA_val
-      ⟨(Q[k]'(by omega)).1.val, by have := (Q[k]'(by omega)).1.isLt; omega⟩
-      ⟨(Q[k]'(by omega)).2.val, by have := (Q[k]'(by omega)).2.isLt; omega⟩
-    have hq1_c := mergeIdx.queryLCA_cost_le
-      ⟨(Q[k]'(by omega)).1.val, by have := (Q[k]'(by omega)).1.isLt; omega⟩
-      ⟨(Q[k]'(by omega)).2.val, by have := (Q[k]'(by omega)).2.isLt; omega⟩
-    dsimp only
-    unfold answerDemandsAux
-    simp only [Comp.bind_val', Comp.bind_cost', hq1_val]
-    cases hm : mergeF.lca
-        ⟨(Q[k]'(by omega)).1.val, by have := (Q[k]'(by omega)).1.isLt; omega⟩
-        ⟨(Q[k]'(by omega)).2.val, by have := (Q[k]'(by omega)).2.isLt; omega⟩ with
-    | none =>
-      simp only [Comp.pure_val, Comp.pure_cost, add_zero]
-      refine ⟨fun i => ?_, by have := hih.2; omega⟩
-      by_cases hi : i.val < k
-      · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
-      · have hieq : i.val = k := by omega
-        simp only [hi, ↓reduceDIte, hieq]; rw [hm, dif_neg (Nat.lt_irrefl k)]
-    | some m =>
-      by_cases hb : mergeBand m < B
-      · simp only [hb, ↓reduceDIte]
-        let b : Fin B := ⟨mergeBand m, hb⟩
-        cases hx : compMaps b (Q[k]'(by omega)).1 with
-        | none =>
-          simp only [Comp.pure_val, Comp.pure_cost, add_zero]
-          refine ⟨fun i => ?_, by have := hih.2; omega⟩
-          by_cases hi : i.val < k
-          · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
-          · have hieq : i.val = k := by omega
-            simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp [hb, b, hx]
-        | some x' =>
-          cases hy : compMaps b (Q[k]'(by omega)).2 with
-          | none =>
-            simp only [Comp.pure_val, Comp.pure_cost, add_zero]
-            refine ⟨fun i => ?_, by have := hih.2; omega⟩
-            by_cases hi : i.val < k
-            · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
-            · have hieq : i.val = k := by omega
-              simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp [hb, b, hx, hy]
-          | some y' =>
-            have hq2_val := (bandIdxs b).tq.queryLCA_val
-              ⟨L * qds_n b + x'.val, mul_add_lt_succ_mul x'.isLt⟩
-              ⟨L * qds_n b + y'.val, mul_add_lt_succ_mul y'.isLt⟩
-            have hq2_c := (bandIdxs b).tq.queryLCA_cost_le
-              ⟨L * qds_n b + x'.val, mul_add_lt_succ_mul x'.isLt⟩
-              ⟨L * qds_n b + y'.val, mul_add_lt_succ_mul y'.isLt⟩
-            dsimp only [b] at hq2_val hq2_c
-            simp only [Comp.bind_val', Comp.bind_cost', Comp.emit_val, Comp.emit_cost, hq2_val]
-            refine ⟨fun i => ?_, by have := hih.2; omega⟩
-            by_cases hi : i.val < k
-            · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
-            · have hieq : i.val = k := by omega
-              simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp only [hb, ↓reduceDIte]
-              dsimp only [b] at hx hy ⊢
-              rw [hx, hy, dif_neg (Nat.lt_irrefl k)]
-      · simp only [hb, ↓reduceDIte, Comp.pure_val, Comp.pure_cost, add_zero]
-        refine ⟨fun i => ?_, by have := hih.2; omega⟩
-        by_cases hi : i.val < k
-        · simp only [hi, ↓reduceDIte]; exact hih.1 ⟨i.val, hi⟩
-        · have hieq : i.val = k := by omega
-          simp only [hi, ↓reduceDIte, hieq]; rw [hm]; simp [hb]
+        (64 * treeQueryOverhead) * k := by
+  intro k hk
+  have reference := answerDemandsReference_spec L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets Q k hk
+  dsimp only at reference ⊢
+  by_cases hz : k=0
+  · subst k
+    simp only [answerDemandsAux,dif_pos rfl,Comp.pure_val,Comp.pure_cost,Nat.mul_zero]
+    exact ⟨fun i =>Fin.elim0 i,le_refl 0⟩
+  · let input := buildSampleInputPrefix Q k hk
+    have size : input.val.val.size=k := by
+      have h :=congrArg List.length input.val.property
+      simpa only [Array.length_toList,List.length_take,Nat.min_eq_left hk] using h
+    have item (i : Fin k) : input.val.val[i.val]'(by rw [size];exact i.isLt)=Q[i.val]'(lt_of_lt_of_le i.isLt hk) := by
+      have h :=congrArg (fun xs : List (Fin t×Fin t) =>xs[i.val]?) input.val.property
+      rw [List.getElem?_eq_getElem (by simpa only [Array.length_toList,size] using i.isLt),
+        List.getElem?_eq_getElem (by rw [List.length_take_of_le hk];exact i.isLt)] at h
+      simpa only [Array.getElem_toList,List.getElem_take] using Option.some.inj h
+    refine ⟨?_,?_⟩
+    · intro i
+      simp only [answerDemandsAux,dif_neg hz,Comp.bind_val',buildDependentTable_val,Comp.emit_val]
+      change (answerOneStoredDemand L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets
+        (input.val.val[i.val]'(by rw [size];exact i.isLt))).val=_
+      rw [item]
+      exact (answerDemandsReference_spec L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets
+        [Q[i.val]'(lt_of_lt_of_le i.isLt hk)] 1 (by simp)).1 0
+    · have rowCost (i : Fin k) :
+          (Comp.bind (Comp.emit .arrayRead (input.val.val[i.val]'(by rw [size];exact i.isLt))) fun pair =>
+            answerOneStoredDemand L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets pair).cost≤
+          45*treeQueryOverhead+9 := by
+        simp only [Comp.bind_cost',Comp.emit_cost,Comp.emit_val,answerOneStoredDemand,Comp.emitN_cost,
+          Comp.emitN_val,Comp.pure_cost,Nat.add_zero]
+        have h := (answerDemandsReference_spec L mergeF mergeIdx mergeBand qds_n compMaps bandIdxs fullTable offsets
+          [input.val.val[i.val]'(by rw [size];exact i.isLt)] 1 (by simp)).2
+        simp only [Nat.mul_one] at h
+        omega
+      have rows := List.sum_le_sum (fun i (_ : i∈List.finRange k) =>rowCost i)
+      simp only [List.map_const',List.length_finRange,List.sum_replicate,nsmul_eq_mul,Nat.cast_id] at rows
+      simp only [answerDemandsAux,dif_neg hz,Comp.bind_cost']
+      rw [buildSampleInputPrefix_cost,buildDependentTable_cost]
+      have positive := treeQueryOverhead_pos
+      dsimp only [input] at rows
+      have hkpositive : 1≤k := by omega
+      have scaled : k≤treeQueryOverhead*k := Nat.le_mul_of_pos_left _ positive
+      nlinarith
 
 /-- Deterministic preprocessing bundle for Algorithm 5 (`estimateSample`):
 band anchors, Kruskal merge forest + LCA index, band quotients, and all structural invariants. -/
-private structure EstPre {t : ℕ} (S : SampleGraph t) where
-  anchors : List ℝ
-  anchors_len_le : anchors.length ≤ S.E.card
-  anchors_pos : ∀ a ∈ anchors, 0 < a
-  anchors_step : ∀ i (hi : i + 1 < anchors.length), (TParam t : ℝ) * anchors[i] ≤ anchors[i + 1]
-  mf : MergeForestData t
-  tqMf : TreeQueryIndex mf.forest
-  qds : ∀ b : Fin anchors.length, QuotientData S anchors[b.val]
-  sameComp_iff : ∀ x y : Fin t,
-    mf.forest.sameComponent ⟨x.val, by have := x.isLt; omega⟩ ⟨y.val, by have := y.isLt; omega⟩ ↔
-    SubReachable S.E x y
-  conn_info : ∀ (x y : Fin t), x ≠ y → SubReachable S.E x y →
-    ∃ (m : Fin (2 * t)) (hb : mf.mergeBand m < anchors.length)
-      (x' y' : Fin (qds ⟨mf.mergeBand m, hb⟩).Q.n) (d dS : ℝ),
-      mf.forest.lca ⟨x.val, by have := x.isLt; omega⟩ ⟨y.val, by have := y.isLt; omega⟩ = some m ∧
-      (qds ⟨mf.mergeBand m, hb⟩).compMap x = some x' ∧
-      (qds ⟨mf.mergeBand m, hb⟩).compMap y = some y' ∧
-      x' ≠ y' ∧
-      (qds ⟨mf.mergeBand m, hb⟩).Q.Reachable x' y' ∧
-      (qds ⟨mf.mergeBand m, hb⟩).Q.dist x' y' = (d : WithTop ℝ) ∧
-      dSub S.E S.w x y = (dS : WithTop ℝ) ∧
-      anchors[mf.mergeBand m]'hb ≤ d ∧ d ≤ dS ∧
-      dS ≤ d + anchors[mf.mergeBand m]'hb
-  sum_q : (∑ b : Fin anchors.length, ((qds b).Q.n + (qds b).Q.m)) ≤ 15 * S.E.card
-  sum_v : (∑ b : Fin anchors.length, (qds b).Q.n) ≤ 10 * S.E.card
+private abbrev EstPre {t : ℕ} (S : SampleGraph t) := StoredSamplePreData S
 
 private theorem estimateSample_sum_v {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     (anchors : List ℝ) (hpos : ∀ a ∈ anchors, 0 < a)
@@ -2788,7 +3071,7 @@ private noncomputable def estimatePre {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph 
         sum_v := estimateSample_sum_v ht S bandRes.anchors hband.2.2.1 hband.2.2.2.1 qds }
 
 private theorem estimatePre_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t) :
-    (estimatePre ht S).cost ≤ 3000 * ((t + S.E.card) * (uParam t) ^ 3) := by
+    (estimatePre ht S).cost ≤ (3000 * treeQueryOverhead) * ((t + S.E.card) * (uParam t) ^ 3) := by
   set sortComp := mergeSortComp (fun p : Fin t × Fin t => S.w s(p.1, p.2)) S.edgeList
   set sortedEdges := sortComp.val
   have hperm_s : sortedEdges.Perm S.edgeList := mergeSortComp_perm _ _
@@ -2829,7 +3112,7 @@ private theorem estimatePre_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     have h1 : 3 * Nat.clog 2 (S.E.card + 2) ≤ 6 * uParam t := by omega
     calc sortComp.cost ≤ (6 * uParam t) * S.E.card := hc1.trans (Nat.mul_le_mul_right _ h1)
       _ = 6 * (S.E.card * uParam t) := by ring
-  have hc2 : bandComp.cost ≤ (uParam t + 6) * S.E.card := hband.2.2.2.2.2
+  have hc2 : bandComp.cost ≤ (5*uParam t + 15) * S.E.card := hband.2.2.2.2.2
   have hc3 : mfComp.cost ≤ 14 * S.E.card + 13 * t + 2 * t * Nat.clog 2 (t + 1) := hmf.2.2.2.2.2.2
   have hclog_t1 : Nat.clog 2 (t + 1) ≤ uParam t := Nat.clog_mono_right 2 (by omega)
   have hc3' : mfComp.cost ≤ 14 * S.E.card + 13 * t + 2 * (t * uParam t) := by
@@ -2837,7 +3120,7 @@ private theorem estimatePre_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
       calc 2 * t * Nat.clog 2 (t + 1) ≤ 2 * t * uParam t := Nat.mul_le_mul_left _ hclog_t1
         _ = 2 * (t * uParam t) := by ring
     omega
-  have hc4 : tqMfComp.cost ≤ 1100 * (2 * t + 1) := buildTreeQueries_cost_le mf.forest
+  have hc4 : tqMfComp.cost ≤ (1100 * treeQueryOverhead) * (2 * t + 1) := buildTreeQueries_cost_le mf.forest
   have hc5 : qdsComp.cost ≤ 150 * (t + S.E.card) * uParam t :=
     buildAllQuotients_cost_le ht S sortedEdges hperm_s hsort_s bandRes.anchors hband.1
       hband.2.2.1 hband.2.2.2.1 mf.forestEdges hmf.2.2.2.2.1 hmf.2.2.2.1 hmf.2.2.2.2.2.1
@@ -2852,12 +3135,16 @@ private theorem estimatePre_cost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     have : 2 ≤ t + S.E.card := by omega
     exact le_trans (by omega : 1 ≤ t + S.E.card) hX2
   have hdist1 : (t + S.E.card) * uParam t = t * uParam t + S.E.card * uParam t := Nat.add_mul _ _ _
-  have hdist2 : (uParam t + 6) * S.E.card = S.E.card * uParam t + 6 * S.E.card := by ring
+  have hdist2 : (5*uParam t + 15) * S.E.card = 5*(S.E.card * uParam t) + 15 * S.E.card := by ring
   have hdist3 : 150 * (t + S.E.card) * uParam t = 150 * ((t + S.E.card) * uParam t) := by ring
   unfold estimatePre
   simp only [Comp.bind_cost', Comp.pure_cost, add_zero]
   change sortComp.cost + (bandComp.cost + (mfComp.cost + (tqMfComp.cost + qdsComp.cost))) ≤ _
-  omega
+  have hpure : sortComp.cost + bandComp.cost + mfComp.cost + qdsComp.cost + 1100 * (2*t+1) ≤
+      3000 * ((t+S.E.card) * (uParam t)^3) := by omega
+  have hs := Nat.mul_le_mul_left treeQueryOverhead hpure
+  have hr := sample_query_overhead_nat (sortComp.cost + bandComp.cost + mfComp.cost + qdsComp.cost)
+  nlinarith only [hs,hr,hc4]
 
 /-- **Algorithm 5 (`estimateSample`)**:
 Given a sample graph `S` on `t ≥ 2` vertices and `h` distinct-endpoint demands `Q`,
@@ -2865,10 +3152,11 @@ returns in `LVComp` a compact upper-bound table `table` of length `O(|E(S)| * lo
 and an answer `ans : Fin h → Option (Fin table.length)` identifying disconnected pairs exactly
 and bounding connected pairs unconditionally from above and within `256 * log^2(t + 2)` in
 expectation. -/
-noncomputable def estimateSample {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+noncomputable def estimateSampleUsing {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
     (Q : List (Fin t × Fin t)) (_hQ : ∀ p ∈ Q, p.1 ≠ p.2) :
     LVComp (EstimateOutput Q.length) :=
-  LVComp.seq (LVComp.ofComp (estimatePre ht S)) fun p =>
+  LVComp.seq (LVComp.ofComp prepare) fun p =>
   LVComp.seq (buildAllBandIndices S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)) fun bandIdxsRaw =>
     let bandIdxs : ∀ b : Fin p.anchors.length, BandIndex (p.qds b).Q.n (ellParam t + 1) :=
       fun b => bandIdxsRaw b b.isLt
@@ -2882,9 +3170,10 @@ noncomputable def estimateSample {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
       Comp.bind ansComp fun ans =>
         Comp.pure (⟨fullTable, ans⟩ : EstimateOutput Q.length))
 
-private theorem estimateSample_alwaysCorrect {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+private theorem estimateSampleUsing_alwaysCorrect {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
     (Q : List (Fin t × Fin t)) (hQ : ∀ p ∈ Q, p.1 ≠ p.2) :
-    LVComp.AlwaysCorrect (estimateSample ht S Q hQ) (fun out =>
+    LVComp.AlwaysCorrect (estimateSampleUsing ht S prepare Q hQ) (fun out =>
       out.table.length ≤ 70 * S.E.card * uParam t ∧
       ∀ i : Fin Q.length,
         let x := (Q[i.val]'i.isLt).1
@@ -2893,13 +3182,13 @@ private theorem estimateSample_alwaysCorrect {t : ℕ} (ht : 2 ≤ t) (S : Sampl
         (∀ idx : Fin out.table.length, out.ans i = some idx →
           0 < out.table[idx.val]'idx.isLt ∧
           dSub S.E S.w x y ≤ ((out.table[idx.val]'idx.isLt : ℝ) : WithTop ℝ))) := by
-  set p := (estimatePre ht S).val
+  set p := prepare.val
   set L := ellParam t + 1
   have hL_le : L ≤ 7 * uParam t := ellParam_add_one_le ht
   set allB := buildAllBandIndices S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)
   have hallB := buildAllBandIndices_spec ht S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)
   intro c hc
-  unfold estimateSample at hc
+  unfold estimateSampleUsing at hc
   rw [mem_support_seq_iff] at hc
   obtain ⟨c0, hc0, c1, hc1, rfl⟩ := hc
   rw [mem_support_ofComp_iff] at hc0; subst hc0
@@ -2980,7 +3269,7 @@ private theorem estimateSample_alwaysCorrect {t : ℕ} (ht : 2 ≤ t) (S : Sampl
         rw [hansi, hlca_none]
       exact ⟨by rw [hans_none]; simp [hreach], fun _ h => by rw [hans_none] at h; cases h⟩
 
-private theorem estimateSample_boundOf_eq {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+private theorem estimateSampleUsing_boundOf_eq {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
     (Q : List (Fin t × Fin t)) (p : EstPre S)
     (i : Fin Q.length) (m : Fin (2 * t)) (hb : p.mf.mergeBand m < p.anchors.length)
     (x' y' : Fin (p.qds ⟨p.mf.mergeBand m, hb⟩).Q.n) (d : ℝ)
@@ -3034,13 +3323,14 @@ private theorem estimateSample_boundOf_eq {t : ℕ} (ht : 2 ≤ t) (S : SampleGr
   rw [hcx, hcy]; dsimp only; rw [hnode]; dsimp only; rw [dif_pos hoff_lt, dif_pos hlt_b]
   exact congrArg ENNReal.ofReal hoff_eq
 
-private theorem estimateSample_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+private theorem estimateSampleUsing_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
     (Q : List (Fin t × Fin t)) (hQ : ∀ p ∈ Q, p.1 ≠ p.2)
     (i : Fin Q.length) (dS : ℝ)
     (hdS_eq : dSub S.E S.w (Q[i.val]'i.isLt).1 (Q[i.val]'i.isLt).2 = (dS : WithTop ℝ)) :
-    (∑' c, estimateSample ht S Q hQ c * ENNReal.ofReal (c.val.boundOf i)) ≤
+    (∑' c, estimateSampleUsing ht S prepare Q hQ c * ENNReal.ofReal (c.val.boundOf i)) ≤
       ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS) := by
-  set p := (estimatePre ht S).val
+  set p := prepare.val
   set L := ellParam t + 1
   set allB := buildAllBandIndices S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)
   have hallB := buildAllBandIndices_spec ht S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)
@@ -3060,12 +3350,12 @@ private theorem estimateSample_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : Samp
                         ⟨L * (p.qds b).Q.n + y'.val, mul_add_lt_succ_mul y'.isLt⟩ with
     | none => 0
     | some node => if hlt : node.val < bi.table.length then bi.table[node.val]'hlt else 0)
-  rw [tsum_valPMF_mul (estimateSample ht S Q hQ) (fun out => ENNReal.ofReal (out.boundOf i))]
+  rw [tsum_valPMF_mul (estimateSampleUsing ht S prepare Q hQ) (fun out => ENNReal.ofReal (out.boundOf i))]
   have hval_est :
       (∑' out : EstimateOutput Q.length,
-        valPMF (estimateSample ht S Q hQ) out * ENNReal.ofReal (out.boundOf i)) =
+        valPMF (estimateSampleUsing ht S prepare Q hQ) out * ENNReal.ofReal (out.boundOf i)) =
       ∑' arr, valPMF allB arr * gBand (arr b b.isLt) := by
-    unfold estimateSample
+    unfold estimateSampleUsing
     rw [valPMF_seq, valPMF_ofComp, PMF.pure_bind, valPMF_seq]
     simp_rw [valPMF_ofComp, Comp.bind_val', Comp.pure_val]
     have hmap : ∀ {α β : Type} (p0 : PMF α) (φ : α → β) (ψ : β → ENNReal),
@@ -3081,7 +3371,7 @@ private theorem estimateSample_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : Samp
     by_cases h0 : valPMF allB arr = 0
     · change valPMF allB arr * _ = valPMF allB arr * _; simp [h0]
     · exact congrArg (valPMF allB arr * ·)
-        (estimateSample_boundOf_eq ht S Q p i m hb x' y' d hm hcx hcy hxy' hqr hqd arr
+        (estimateSampleUsing_boundOf_eq ht S Q p i m hb x' y' d hm hcx hcy hxy' hqr hqd arr
           ((PMF.mem_support_iff _ _).mpr h0))
   rw [hval_est]
   have hmarg : (∑' arr, valPMF allB arr * gBand (arr b b.isLt)) =
@@ -3108,45 +3398,47 @@ private theorem estimateSample_expected_bound {t : ℕ} (ht : 2 ≤ t) (S : Samp
   | none => rfl
   | some node => by_cases hlt : node.val < c.val.table.length <;> simp [hlt]
 
-private theorem estimateSample_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+private theorem estimateSampleUsing_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
+    (prepare_cost : prepare.cost≤(3000*treeQueryOverhead)*((t+S.E.card)*(uParam t)^3))
     (Q : List (Fin t × Fin t)) (hQ : ∀ p ∈ Q, p.1 ≠ p.2) :
-    LVComp.expectedCost (estimateSample ht S Q hQ) ≤
-      400000 * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) := by
-  set p := (estimatePre ht S).val
+    LVComp.expectedCost (estimateSampleUsing ht S prepare Q hQ) ≤
+      (350000 * treeQueryOverhead) * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) := by
+  set p := prepare.val
   set L := ellParam t + 1
   have hL_le : L ≤ 7 * uParam t := ellParam_add_one_le ht
   have hu2 : 2 ≤ uParam t := uParam_ge_two ht
   set allB := buildAllBandIndices S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)
   have hallB := buildAllBandIndices_spec ht S p.anchors p.anchors_pos p.qds p.anchors.length (le_refl _)
-  unfold estimateSample
+  unfold estimateSampleUsing
   rw [seq_expectedCost_exact, valPMF_ofComp, tsum_eq_single p (by
     intro u hu; rw [PMF.pure_apply, if_neg hu, zero_mul])]
   rw [PMF.pure_apply_self, one_mul, seq_expectedCost_exact]
   have hof : ∀ {α : Type} (c : Comp α), LVComp.expectedCost (LVComp.ofComp c) = (c.cost : ENNReal) :=
     fun _ => by simp [LVComp.expectedCost, LVComp.ofComp]
-  have hc_pre : LVComp.expectedCost (LVComp.ofComp (estimatePre ht S)) ≤
-      3000 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+  have hc_pre : LVComp.expectedCost (LVComp.ofComp prepare) ≤
+      (3000 * treeQueryOverhead) * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
     rw [hof]
-    exact_mod_cast estimatePre_cost_le ht S
+    exact_mod_cast prepare_cost
   have hc_allB : LVComp.expectedCost allB ≤
-      310000 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+      (310000 * treeQueryOverhead) * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
     have h1 := hallB.2
     have hsum_simp :
         (∑ b : Fin p.anchors.length,
           if b.val < p.anchors.length then
-            20000 * (((p.qds b).Q.n + (p.qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-              1500 * (uParam t : ENNReal) ^ 2 + 1200
+            (20000 * treeQueryOverhead) * (((p.qds b).Q.n + (p.qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+              (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
           else 0) =
-        20000 * ((∑ b : Fin p.anchors.length, (((p.qds b).Q.n + (p.qds b).Q.m : ℕ) : ENNReal)) *
+        (20000 * treeQueryOverhead) * ((∑ b : Fin p.anchors.length, (((p.qds b).Q.n + (p.qds b).Q.m : ℕ) : ENNReal)) *
             (uParam t : ENNReal) ^ 3) +
-        (p.anchors.length : ENNReal) * (1500 * (uParam t : ENNReal) ^ 2 + 1200) := by
+        (p.anchors.length : ENNReal) * ((2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)) := by
       have hdrop : ∀ b : Fin p.anchors.length,
           (if b.val < p.anchors.length then
-            20000 * (((p.qds b).Q.n + (p.qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
-              1500 * (uParam t : ENNReal) ^ 2 + 1200
+            (20000 * treeQueryOverhead) * (((p.qds b).Q.n + (p.qds b).Q.m : ENNReal) * (uParam t : ENNReal) ^ 3) +
+              (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)
            else 0) =
-          20000 * ((((p.qds b).Q.n + (p.qds b).Q.m : ℕ) : ENNReal) * (uParam t : ENNReal) ^ 3) +
-            (1500 * (uParam t : ENNReal) ^ 2 + 1200) := by
+          (20000 * treeQueryOverhead) * ((((p.qds b).Q.n + (p.qds b).Q.m : ℕ) : ENNReal) * (uParam t : ENNReal) ^ 3) +
+            ((2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)) := by
         intro b; rw [if_pos b.isLt]; push_cast; ring
       simp_rw [hdrop]
       rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
@@ -3156,19 +3448,45 @@ private theorem estimateSample_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
         15 * (S.E.card : ENNReal) := by exact_mod_cast p.sum_q
     have hlen_a_enn : (p.anchors.length : ENNReal) ≤ (S.E.card : ENNReal) := by
       exact_mod_cast p.anchors_len_le
-    have hu2_3 : 1500 * (uParam t : ENNReal) ^ 2 + 1200 ≤ 2700 * (uParam t : ENNReal) ^ 3 := by
-      have hnat : 1500 * (uParam t) ^ 2 + 1200 ≤ 2700 * (uParam t) ^ 3 := by nlinarith
+    have hu2_3 : (2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead) ≤ (4000 * treeQueryOverhead) * (uParam t : ENNReal) ^ 3 := by
+      have hnat0 : 2900 * (uParam t) ^ 2 + 1200 ≤ 4000 * (uParam t) ^ 3 := by nlinarith
+      have hnat : (2900 * treeQueryOverhead) * (uParam t) ^ 2 + (1200 * treeQueryOverhead) ≤
+          (4000 * treeQueryOverhead) * (uParam t) ^ 3 := by
+        have h := Nat.mul_le_mul_left treeQueryOverhead hnat0
+        nlinarith only [h]
       exact_mod_cast hnat
     have hS_le : (S.E.card : ENNReal) ≤ (t + S.E.card : ENNReal) := le_add_self
-    calc LVComp.expectedCost allB
-        ≤ 20000 * ((15 * (S.E.card : ENNReal)) * (uParam t : ENNReal) ^ 3) +
-            (S.E.card : ENNReal) * (2700 * (uParam t : ENNReal) ^ 3) :=
-          h1.trans (add_le_add
+    have oldAggregate :
+        (20000 * treeQueryOverhead) * (((∑ b : Fin p.anchors.length, ((p.qds b).Q.n + (p.qds b).Q.m) : ℕ) : ENNReal) * (uParam t : ENNReal) ^ 3) +
+          (p.anchors.length : ENNReal) * ((2900 * treeQueryOverhead) * (uParam t : ENNReal) ^ 2 + (1200 * treeQueryOverhead)) ≤
+          (304000 * treeQueryOverhead) * ((S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+      calc _
+        ≤ (20000 * treeQueryOverhead) * ((15 * (S.E.card : ENNReal)) * (uParam t : ENNReal) ^ 3) +
+            (S.E.card : ENNReal) * ((4000 * treeQueryOverhead) * (uParam t : ENNReal) ^ 3) :=
+          (add_le_add
             (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right hsum_q_enn zero_le) zero_le)
             (mul_le_mul hlen_a_enn hu2_3 zero_le zero_le))
-      _ = 302700 * ((S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by ring
-      _ ≤ 310000 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) :=
-          mul_le_mul (by norm_num) (mul_le_mul_of_nonneg_right hS_le zero_le) zero_le zero_le
+      _ = (304000 * treeQueryOverhead) * ((S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by ring
+    have extra : ((p.anchors.length+p.anchors.length:ℕ):ENNReal)≤
+        (2*treeQueryOverhead)*((t+S.E.card:ENNReal)*(uParam t:ENNReal)^3) := by
+      have hnat : p.anchors.length+p.anchors.length≤
+          (2*treeQueryOverhead)*((t+S.E.card)*(uParam t)^3) := by
+        have overhead := sample_query_overhead_nat (2*S.E.card)
+        have powpos : 1≤(uParam t)^3 := Nat.one_le_pow 3 _ (by omega)
+        have mul := Nat.mul_le_mul_left (2*treeQueryOverhead) (show S.E.card≤(t+S.E.card)*(uParam t)^3 by nlinarith)
+        nlinarith [p.anchors_len_le]
+      exact_mod_cast hnat
+    calc LVComp.expectedCost allB
+      ≤ (304000*treeQueryOverhead)*((S.E.card:ENNReal)*(uParam t:ENNReal)^3)+
+          ((p.anchors.length+p.anchors.length:ℕ):ENNReal) := add_le_add oldAggregate le_rfl |>.trans' h1
+      _≤(304000*treeQueryOverhead)*((t+S.E.card:ENNReal)*(uParam t:ENNReal)^3)+
+          (2*treeQueryOverhead)*((t+S.E.card:ENNReal)*(uParam t:ENNReal)^3) :=
+        add_le_add (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right hS_le zero_le) zero_le) extra
+      _≤_ := by
+        rw [←add_mul]
+        apply mul_le_mul_of_nonneg_right _ zero_le
+        calc _=304002*(treeQueryOverhead:ENNReal) := by ring
+          _≤310000*(treeQueryOverhead:ENNReal) := mul_le_mul_of_nonneg_right (by norm_num) zero_le
   let postComp : (∀ b : Fin p.anchors.length, b.val < p.anchors.length →
         BandIndex (p.qds b).Q.n (ellParam t + 1)) → Comp (EstimateOutput Q.length) := fun arr =>
     let bandIdxs := fun b : Fin p.anchors.length => arr b b.isLt
@@ -3180,7 +3498,7 @@ private theorem estimateSample_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
       Comp.pure (⟨catComp.val.1, ans⟩ : EstimateOutput Q.length)
   have hc_post : ∀ arr,
       LVComp.expectedCost (LVComp.ofComp (postComp arr)) ≤
-      45 * (Q.length : ENNReal) + 100 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+      (64 * treeQueryOverhead) * (Q.length : ENNReal) + 1000 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
     intro arr
     dsimp only [postComp]
     rw [hof]
@@ -3204,7 +3522,7 @@ private theorem estimateSample_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
           (fun b => (p.qds b).compMap) bandIdxs
           (concatTables (fun b => (bandIdxs b).table)).val.1
           (concatTables (fun b => (bandIdxs b).table)).val.2 Q Q.length (le_refl _)).cost ≤
-        45 * Q.length + 100 * ((t + S.E.card) * (uParam t) ^ 3) := by
+        (64 * treeQueryOverhead) * Q.length + 1000 * ((t + S.E.card) * (uParam t) ^ 3) := by
       have hba : p.anchors.length ≤ S.E.card := p.anchors_len_le
       have hu3 : uParam t ≤ (uParam t) ^ 3 := by
         calc uParam t = uParam t * 1 := (mul_one _).symm
@@ -3215,27 +3533,34 @@ private theorem estimateSample_expectedCost_le {t : ℕ} (ht : 2 ≤ t) (S : Sam
         Nat.mul_le_mul (Nat.le_add_left _ _) hu3
       have hX2 : S.E.card ≤ (t + S.E.card) * (uParam t) ^ 3 :=
         le_trans (Nat.le_add_left _ _) (Nat.le_mul_of_pos_right _ (by omega))
+      have positiveX : 1≤(t+S.E.card)*(uParam t)^3 := Nat.succ_le_iff.mpr (Nat.mul_pos (by omega) (by omega))
       have h70 : 70 * S.E.card * uParam t = 70 * (S.E.card * uParam t) := by ring
       omega
     exact_mod_cast hnat
   have htsum_post :
       (∑' arr, valPMF allB arr * LVComp.expectedCost (LVComp.ofComp (postComp arr))) ≤
-      45 * (Q.length : ENNReal) + 100 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+      (64 * treeQueryOverhead) * (Q.length : ENNReal) + 1000 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3) := by
     calc _ ≤ ∑' arr, valPMF allB arr *
-            (45 * (Q.length : ENNReal) + 100 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
+            ((64 * treeQueryOverhead) * (Q.length : ENNReal) + 1000 * ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
           ENNReal.tsum_le_tsum fun arr => mul_le_mul_of_nonneg_left (hc_post arr) zero_le
       _ = _ := by rw [ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
   set X := ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)
-  calc _ ≤ 3000 * X + (310000 * X + (45 * (Q.length : ENNReal) + 100 * X)) :=
+  calc _ ≤ (3000 * treeQueryOverhead) * X + ((310000 * treeQueryOverhead) * X + ((64 * treeQueryOverhead) * (Q.length : ENNReal) + 1000 * X)) :=
         add_le_add hc_pre (add_le_add hc_allB htsum_post)
-    _ = 45 * (Q.length : ENNReal) + 313100 * X := by ring
-    _ ≤ 400000 * (Q.length : ENNReal) + 400000 * X :=
-        add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-          (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-    _ = 400000 * ((Q.length : ENNReal) + X) := by ring
+    _ ≤ (64 * treeQueryOverhead) * (Q.length : ENNReal) + (314000 * treeQueryOverhead) * X := by
+      calc _ = (64 * treeQueryOverhead) * (Q.length : ENNReal) +
+          (313000 * treeQueryOverhead) * X + 1000 * X := by ring
+        _ ≤ (64 * treeQueryOverhead) * (Q.length : ENNReal) +
+          (313000 * treeQueryOverhead) * X + (treeQueryOverhead : ENNReal) * (1000 * X) :=
+          add_le_add le_rfl (sample_query_overhead_enn _)
+        _ = _ := by ring
+    _ ≤ (350000 * treeQueryOverhead) * (Q.length : ENNReal) + (350000 * treeQueryOverhead) * X :=
+        add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+          (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+    _ = (350000 * treeQueryOverhead) * ((Q.length : ENNReal) + X) := by ring
 
 /-- **Lemma 6.7 (`lem:estimate`)**:
-Complete specification of Algorithm 5 (`estimateSample`):
+Complete specification of Algorithm 5 (`estimateSampleUsing`):
 1. **AlwaysCorrect** (every outcome `c` in support):
    - Table size `c.val.table.length ≤ 70 * S.E.card * uParam t`.
    - Exact disconnection identification: `c.val.ans i = none ↔ ¬ SubReachable S.E x y`.
@@ -3243,9 +3568,81 @@ Complete specification of Algorithm 5 (`estimateSample`):
 2. **Conditional expectation**: for every connected demand `i` with `d_S(x, y) = dS`,
    `E[Z_i | S] ≤ 256 * (uParam t)^2 * dS`.
 3. **Expected `LVComp` cost**:
-   `expectedCost (estimateSample ht S Q hQ) ≤ 400000 * (Q.length + (t + S.E.card) * (uParam t)^3)`. -/
-theorem estimateSample_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+   `expectedCost (estimateSampleUsing ht S prepare Q hQ) ≤ (400000 * treeQueryOverhead) * (Q.length + (t + S.E.card) * (uParam t)^3)`. -/
+theorem estimateSampleUsing_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
+    (prepare_cost : prepare.cost≤(3000*treeQueryOverhead)*((t+S.E.card)*(uParam t)^3))
     (Q : List (Fin t × Fin t)) (hQ : ∀ p ∈ Q, p.1 ≠ p.2) :
+    let p := estimateSampleUsing ht S prepare Q hQ
+    LVComp.AlwaysCorrect p (fun out =>
+      out.table.length ≤ 70 * S.E.card * uParam t ∧
+      ∀ i : Fin Q.length,
+        let x := (Q[i.val]'i.isLt).1
+        let y := (Q[i.val]'i.isLt).2
+        (out.ans i = none ↔ ¬ SubReachable S.E x y) ∧
+        (∀ idx : Fin out.table.length, out.ans i = some idx →
+          0 < out.table[idx.val]'idx.isLt ∧
+          dSub S.E S.w x y ≤ ((out.table[idx.val]'idx.isLt : ℝ) : WithTop ℝ))) ∧
+    (∀ (i : Fin Q.length) (dS : ℝ),
+      dSub S.E S.w (Q[i.val]'i.isLt).1 (Q[i.val]'i.isLt).2 = (dS : WithTop ℝ) →
+      (∑' c, p c * ENNReal.ofReal (c.val.boundOf i)) ≤
+        ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS)) ∧
+    LVComp.expectedCost p ≤
+      (400000 * treeQueryOverhead) * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
+  ⟨estimateSampleUsing_alwaysCorrect ht S prepare Q hQ,
+   estimateSampleUsing_expected_bound ht S prepare Q hQ,
+   (estimateSampleUsing_expectedCost_le ht S prepare prepare_cost Q hQ).trans (by gcongr <;> norm_num)⟩
+
+/-- **Corollary of Lemma 6.7 (`lem:estimate`) for `|E(S)| ≤ 16 * t`**:
+Table size is `≤ 1120 * t * uParam t` and expected cost is
+`≤ (6800000 * treeQueryOverhead) * (Q.length + t * (uParam t)^3)`. -/
+theorem estimateSampleUsing_spec_linear {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
+    (prepare_cost : prepare.cost≤(3000*treeQueryOverhead)*((t+S.E.card)*(uParam t)^3))
+    (hS : S.E.card ≤ 16 * t) (Q : List (Fin t × Fin t)) (hQ : ∀ p ∈ Q, p.1 ≠ p.2) :
+    let p := estimateSampleUsing ht S prepare Q hQ
+    LVComp.AlwaysCorrect p (fun out =>
+      out.table.length ≤ 1120 * t * uParam t ∧
+      ∀ i : Fin Q.length,
+        let x := (Q[i.val]'i.isLt).1
+        let y := (Q[i.val]'i.isLt).2
+        (out.ans i = none ↔ ¬ SubReachable S.E x y) ∧
+        (∀ idx : Fin out.table.length, out.ans i = some idx →
+          0 < out.table[idx.val]'idx.isLt ∧
+          dSub S.E S.w x y ≤ ((out.table[idx.val]'idx.isLt : ℝ) : WithTop ℝ))) ∧
+    (∀ (i : Fin Q.length) (dS : ℝ),
+      dSub S.E S.w (Q[i.val]'i.isLt).1 (Q[i.val]'i.isLt).2 = (dS : WithTop ℝ) →
+      (∑' c, p c * ENNReal.ofReal (c.val.boundOf i)) ≤
+        ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS)) ∧
+    LVComp.expectedCost p ≤
+      (6800000 * treeQueryOverhead) * ((Q.length : ENNReal) + (t : ENNReal) * (uParam t : ENNReal) ^ 3) := by
+  have hspec := estimateSampleUsing_spec ht S prepare prepare_cost Q hQ
+  refine ⟨fun c hc => ?_, hspec.2.1, ?_⟩
+  · obtain ⟨hlen, hans⟩ := hspec.1 c hc
+    refine ⟨?_, hans⟩
+    calc c.val.table.length ≤ 70 * S.E.card * uParam t := hlen
+      _ ≤ 70 * (16 * t) * uParam t := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left 70 hS)
+      _ = 1120 * t * uParam t := by ring
+  · have hSE : (t + S.E.card : ENNReal) ≤ 17 * (t : ENNReal) := by
+      have hnat : t + S.E.card ≤ 17 * t := by omega
+      exact_mod_cast hnat
+    calc LVComp.expectedCost (estimateSampleUsing ht S prepare Q hQ)
+        ≤ (400000 * treeQueryOverhead) * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
+          hspec.2.2
+      _ ≤ (400000 * treeQueryOverhead) * ((Q.length : ENNReal) + (17 * (t : ENNReal)) * (uParam t : ENNReal) ^ 3) :=
+          mul_le_mul_of_nonneg_left (add_le_add le_rfl (mul_le_mul_of_nonneg_right hSE zero_le)) zero_le
+      _ = (400000 * treeQueryOverhead) * (Q.length : ENNReal) + (6800000 * treeQueryOverhead) * ((t : ENNReal) * (uParam t : ENNReal) ^ 3) := by ring
+      _ ≤ (6800000 * treeQueryOverhead) * (Q.length : ENNReal) + (6800000 * treeQueryOverhead) * ((t : ENNReal) * (uParam t : ENNReal) ^ 3) :=
+          add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le) le_rfl
+      _ = (6800000 * treeQueryOverhead) * ((Q.length : ENNReal) + (t : ENNReal) * (uParam t : ENNReal) ^ 3) := by ring
+
+/-- Reference graph interface; retained-record routing uses `estimateStoredSample`. -/
+noncomputable def estimateSample {t : ℕ} (ht : 2≤t) (S : SampleGraph t)
+    (Q : List (Fin t×Fin t)) (hQ : ∀p∈Q,p.1≠p.2) : LVComp (EstimateOutput Q.length) :=
+  estimateSampleUsing ht S (estimatePre ht S) Q hQ
+
+theorem estimateSample_spec {t : ℕ} (ht : 2≤t) (S : SampleGraph t)
+    (Q : List (Fin t×Fin t)) (hQ : ∀p∈Q,p.1≠p.2) :
     let p := estimateSample ht S Q hQ
     LVComp.AlwaysCorrect p (fun out =>
       out.table.length ≤ 70 * S.E.card * uParam t ∧
@@ -3261,16 +3658,11 @@ theorem estimateSample_spec {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
       (∑' c, p c * ENNReal.ofReal (c.val.boundOf i)) ≤
         ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS)) ∧
     LVComp.expectedCost p ≤
-      400000 * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
-  ⟨estimateSample_alwaysCorrect ht S Q hQ,
-   estimateSample_expected_bound ht S Q hQ,
-   estimateSample_expectedCost_le ht S Q hQ⟩
+      (400000 * treeQueryOverhead) * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
+  estimateSampleUsing_spec ht S (estimatePre ht S) (estimatePre_cost_le ht S) Q hQ
 
-/-- **Corollary of Lemma 6.7 (`lem:estimate`) for `|E(S)| ≤ 16 * t`**:
-Table size is `≤ 1120 * t * uParam t` and expected cost is
-`≤ 6800000 * (Q.length + t * (uParam t)^3)`. -/
-theorem estimateSample_spec_linear {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
-    (hS : S.E.card ≤ 16 * t) (Q : List (Fin t × Fin t)) (hQ : ∀ p ∈ Q, p.1 ≠ p.2) :
+theorem estimateSample_spec_linear {t : ℕ} (ht : 2≤t) (S : SampleGraph t)
+    (hS : S.E.card≤16*t) (Q : List (Fin t×Fin t)) (hQ : ∀p∈Q,p.1≠p.2) :
     let p := estimateSample ht S Q hQ
     LVComp.AlwaysCorrect p (fun out =>
       out.table.length ≤ 1120 * t * uParam t ∧
@@ -3286,25 +3678,101 @@ theorem estimateSample_spec_linear {t : ℕ} (ht : 2 ≤ t) (S : SampleGraph t)
       (∑' c, p c * ENNReal.ofReal (c.val.boundOf i)) ≤
         ENNReal.ofReal (256 * (uParam t : ℝ) ^ 2 * dS)) ∧
     LVComp.expectedCost p ≤
-      6800000 * ((Q.length : ENNReal) + (t : ENNReal) * (uParam t : ENNReal) ^ 3) := by
-  have hspec := estimateSample_spec ht S Q hQ
-  refine ⟨fun c hc => ?_, hspec.2.1, ?_⟩
-  · obtain ⟨hlen, hans⟩ := hspec.1 c hc
-    refine ⟨?_, hans⟩
-    calc c.val.table.length ≤ 70 * S.E.card * uParam t := hlen
-      _ ≤ 70 * (16 * t) * uParam t := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left 70 hS)
-      _ = 1120 * t * uParam t := by ring
-  · have hSE : (t + S.E.card : ENNReal) ≤ 17 * (t : ENNReal) := by
-      have hnat : t + S.E.card ≤ 17 * t := by omega
-      exact_mod_cast hnat
-    calc LVComp.expectedCost (estimateSample ht S Q hQ)
-        ≤ 400000 * ((Q.length : ENNReal) + ((t + S.E.card : ENNReal) * (uParam t : ENNReal) ^ 3)) :=
-          hspec.2.2
-      _ ≤ 400000 * ((Q.length : ENNReal) + (17 * (t : ENNReal)) * (uParam t : ENNReal) ^ 3) :=
-          mul_le_mul_of_nonneg_left (add_le_add le_rfl (mul_le_mul_of_nonneg_right hSE zero_le)) zero_le
-      _ = 400000 * (Q.length : ENNReal) + 6800000 * ((t : ENNReal) * (uParam t : ENNReal) ^ 3) := by ring
-      _ ≤ 6800000 * (Q.length : ENNReal) + 6800000 * ((t : ENNReal) * (uParam t : ENNReal) ^ 3) :=
-          add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le) le_rfl
-      _ = 6800000 * ((Q.length : ENNReal) + (t : ENNReal) * (uParam t : ENNReal) ^ 3) := by ring
+      (6800000 * treeQueryOverhead) * ((Q.length : ENNReal) + (t : ENNReal) * (uParam t : ENNReal) ^ 3) :=
+  estimateSampleUsing_spec_linear ht S (estimatePre ht S) (estimatePre_cost_le ht S) hS Q hQ
+
+/-- The runtime preprocessing reads copied sample records throughout sorting,
+band assignment, Kruskal selection and the quotient sweep. -/
+noncomputable def estimateStoredSample {G : PivotGraph} {edges : List (Fin G.M)} {k : ℕ}
+    (ht : 2≤G.t) (out : StoredSampleRecords G edges k) (simple : SimpleEdgeList G edges)
+    (Q : List (Fin G.t×Fin G.t)) (hQ : ∀p∈Q,p.1≠p.2) : LVComp (EstimateOutput Q.length) :=
+  estimateSampleUsing ht (out.paperGraph simple)
+    (buildStoredSamplePreprocessing G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple)) Q hQ
+
+/-- Full semantic and expected-cost guarantees for the retained-record estimator. -/
+theorem estimateStoredSample_spec {G : PivotGraph} {edges : List (Fin G.M)} {k : ℕ}
+    (ht : 2≤G.t) (out : StoredSampleRecords G edges k) (simple : SimpleEdgeList G edges)
+    (Q : List (Fin G.t×Fin G.t)) (hQ : ∀p∈Q,p.1≠p.2) :
+    let S := out.paperGraph simple
+    let p := estimateStoredSample ht out simple Q hQ
+    LVComp.AlwaysCorrect p (fun out =>
+      out.table.length ≤ 70 * S.E.card * uParam G.t ∧
+      ∀ i : Fin Q.length,
+        let x := (Q[i.val]'i.isLt).1
+        let y := (Q[i.val]'i.isLt).2
+        (out.ans i = none ↔ ¬ SubReachable S.E x y) ∧
+        (∀ idx : Fin out.table.length, out.ans i = some idx →
+          0 < out.table[idx.val]'idx.isLt ∧
+          dSub S.E S.w x y ≤ ((out.table[idx.val]'idx.isLt : ℝ) : WithTop ℝ))) ∧
+    (∀ (i : Fin Q.length) (dS : ℝ),
+      dSub S.E S.w (Q[i.val]'i.isLt).1 (Q[i.val]'i.isLt).2 = (dS : WithTop ℝ) →
+      (∑' c, p c * ENNReal.ofReal (c.val.boundOf i)) ≤
+        ENNReal.ofReal (256 * (uParam G.t : ℝ) ^ 2 * dS)) ∧
+    LVComp.expectedCost p ≤
+      (400000 * treeQueryOverhead) * ((Q.length : ENNReal) + ((G.t + S.E.card : ENNReal) * (uParam G.t : ENNReal) ^ 3)) :=
+  estimateSampleUsing_spec ht (out.paperGraph simple)
+    (buildStoredSamplePreprocessing G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple))
+    (buildStoredSamplePreprocessing_cost G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple)) Q hQ
+
+/-- The paper's linear-sample specialization, with the same public constant. -/
+theorem estimateStoredSample_spec_linear {G : PivotGraph} {edges : List (Fin G.M)} {k : ℕ}
+    (ht : 2≤G.t) (out : StoredSampleRecords G edges k) (simple : SimpleEdgeList G edges)
+    (hk : k≤16*G.t) (Q : List (Fin G.t×Fin G.t)) (hQ : ∀p∈Q,p.1≠p.2) :
+    let S := out.paperGraph simple
+    let p := estimateStoredSample ht out simple Q hQ
+    LVComp.AlwaysCorrect p (fun out =>
+      out.table.length ≤ 1120 * G.t * uParam G.t ∧
+      ∀ i : Fin Q.length,
+        let x := (Q[i.val]'i.isLt).1
+        let y := (Q[i.val]'i.isLt).2
+        (out.ans i = none ↔ ¬ SubReachable S.E x y) ∧
+        (∀ idx : Fin out.table.length, out.ans i = some idx →
+          0 < out.table[idx.val]'idx.isLt ∧
+          dSub S.E S.w x y ≤ ((out.table[idx.val]'idx.isLt : ℝ) : WithTop ℝ))) ∧
+    (∀ (i : Fin Q.length) (dS : ℝ),
+      dSub S.E S.w (Q[i.val]'i.isLt).1 (Q[i.val]'i.isLt).2 = (dS : WithTop ℝ) →
+      (∑' c, p c * ENNReal.ofReal (c.val.boundOf i)) ≤
+        ENNReal.ofReal (256 * (uParam G.t : ℝ) ^ 2 * dS)) ∧
+    LVComp.expectedCost p ≤
+      (6800000 * treeQueryOverhead) * ((Q.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) :=
+  estimateSampleUsing_spec_linear ht (out.paperGraph simple)
+    (buildStoredSamplePreprocessing G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple))
+    (buildStoredSamplePreprocessing_cost G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple))
+    (by rw [out.paperGraph_size simple];exact hk) Q hQ
+
+/-- Sharper cost corollary from the proved350000 general bound. The public
+400000/6800000 specifications remain available unchanged. -/
+theorem estimateSampleUsing_cost_linear_sharp {t : ℕ} (ht : 2≤t) (S : SampleGraph t)
+    (prepare : Comp (EstPre S))
+    (prepare_cost : prepare.cost≤(3000*treeQueryOverhead)*((t+S.E.card)*(uParam t)^3))
+    (hS : S.E.card≤16*t) (Q : List (Fin t×Fin t)) (hQ : ∀p∈Q,p.1≠p.2) :
+    LVComp.expectedCost (estimateSampleUsing ht S prepare Q hQ)≤
+      (6000000*treeQueryOverhead)*((Q.length:ENNReal)+(t:ENNReal)*(uParam t:ENNReal)^3) :=by
+  have base:=estimateSampleUsing_expectedCost_le ht S prepare prepare_cost Q hQ
+  have hSE : (t+S.E.card:ENNReal)≤17*(t:ENNReal) :=by
+    exact_mod_cast (show t+S.E.card≤17*t by omega)
+  calc _≤(350000*treeQueryOverhead)*((Q.length:ENNReal)+(17*(t:ENNReal))*(uParam t:ENNReal)^3) :=by
+        exact base.trans (by gcongr)
+    _=(350000*treeQueryOverhead)*(Q.length:ENNReal)+
+        (5950000*treeQueryOverhead)*((t:ENNReal)*(uParam t:ENNReal)^3) :=by ring
+    _≤(6000000*treeQueryOverhead)*(Q.length:ENNReal)+
+        (6000000*treeQueryOverhead)*((t:ENNReal)*(uParam t:ENNReal)^3) :=by gcongr <;>norm_num
+    _=_ :=by ring
+
+theorem estimateSample_cost_linear_sharp {t : ℕ} (ht : 2≤t) (S : SampleGraph t)
+    (hS : S.E.card≤16*t) (Q : List (Fin t×Fin t)) (hQ : ∀p∈Q,p.1≠p.2) :
+    LVComp.expectedCost (estimateSample ht S Q hQ)≤
+      (6000000*treeQueryOverhead)*((Q.length:ENNReal)+(t:ENNReal)*(uParam t:ENNReal)^3) :=
+  estimateSampleUsing_cost_linear_sharp ht S (estimatePre ht S) (estimatePre_cost_le ht S) hS Q hQ
+
+theorem estimateStoredSample_cost_linear_sharp {G : PivotGraph} {edges : List (Fin G.M)} {k : ℕ}
+    (ht : 2≤G.t) (out : StoredSampleRecords G edges k) (simple : SimpleEdgeList G edges)
+    (hk : k≤16*G.t) (Q : List (Fin G.t×Fin G.t)) (hQ : ∀p∈Q,p.1≠p.2) :
+    LVComp.expectedCost (estimateStoredSample ht out simple Q hQ)≤
+      (6000000*treeQueryOverhead)*((Q.length:ENNReal)+(G.t:ENNReal)*(uParam G.t:ENNReal)^3) :=
+  estimateSampleUsing_cost_linear_sharp ht (out.paperGraph simple)
+    (buildStoredSamplePreprocessing G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple))
+    (buildStoredSamplePreprocessing_cost G ht (out.paperGraph simple) out.records (List.Perm.refl _) (out.paperGraph_weights simple))
+    (by rw [out.paperGraph_size simple];exact hk) Q hQ
 
 end SSSP.Routing

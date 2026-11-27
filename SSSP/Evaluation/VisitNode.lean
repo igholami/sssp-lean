@@ -193,7 +193,7 @@ theorem visitNode_struct_cost {phys : Multigraph} {D : StateGraph phys}
   | succ hRem ih =>
     intro X u v cap parentB cuts st ghost onStack _ hrem huv hinv hg hnot hstack_anc hanc_not_unop hstack_strict
       hclip_sub hclean hw hlive_pre hopen_ex
-    have hC0_pos : (0 : ℝ) < evalC0 := by unfold evalC0; norm_num
+    have hC0_pos : (0 : ℝ) < evalC0 := by have := evalC0_ge; linarith
     have hvc : VisitChildSpec ONH (hN := hN) env X (visitNode (hN := hN) aux hRem) := by
       intro c uc vc capc bX cutsc stc ghostc onStackc _ hpc huvc hinvc hgc hnotc hancc hanc_nu hstrictc
         hclipc hcleanc hwc hlivec hopenc
@@ -630,9 +630,10 @@ theorem visitNode_struct_cost {phys : Multigraph} {D : StateGraph phys}
             have hob : openBudget ONH X = evalC0 * (9 + 3 * (ONH.S X / ONH.nu X)) := by
               unfold openBudget; simp [hXI]
             have hdiv_nn : 0 ≤ ONH.S X / ONH.nu X := div_nonneg hSX_nn (le_of_lt hnuX)
-            have hC0_val : evalC0 = 20000 := rfl
+            have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+            have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
             simp only [Nat.cast_add, Nat.cast_one, Nat.cast_ofNat]
-            nlinarith [hpotF, hpot_open, hown_pot, hpc_pot, hfm_c, hcd_c, horig_c, hob, hdiv_nn, hC0_val]
+            nlinarith [hpotF, hpot_open, hown_pot, hpc_pot, hfm_c, hcd_c, horig_c, hob, hdiv_nn, hC0_val, hκ]
       · -- Unopened leaf node `X = ONH.leaf x`, `x = ONH.rep X`!
         have hXf : ONH.isInternal X = false := by cases h : ONH.isInternal X; rfl; exact absurd h hXI
         simp only [hXf, Bool.false_eq_true, ↓reduceIte]
@@ -862,7 +863,8 @@ theorem visitNode_struct_cost {phys : Multigraph} {D : StateGraph phys}
           · have hcd_c : ((checkDue u v cap (st.tent x)).cost : ℝ) ≤ 4 := by exact_mod_cast hcd.2
             have hrel_c : ((relaxOutAdj d (D.outAdj x) st1).cost : ℝ) ≤ 5015 * ((D.outAdj x).length : ℝ) := by
               exact_mod_cast hrel.2.2.2.2.2.2.2.2.2.1
-            have hC0_val : evalC0 = 20000 := rfl
+            have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+            have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
             have hlen_nn : (0 : ℝ) ≤ ((D.outAdj x).length : ℝ) := Nat.cast_nonneg _
             simp only [Nat.cast_add, Nat.cast_one, Nat.cast_ofNat]
             nlinarith [hrel.2.2.2.2.2.2.2.2.1, hpot1, hcd_c, hrel_c, hC0_val, hlen_nn]

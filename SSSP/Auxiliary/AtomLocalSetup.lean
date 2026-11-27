@@ -2,8 +2,10 @@ import SSSP.Auxiliary.OwnerCoordinate
 import SSSP.Auxiliary.Calendars
 import SSSP.Auxiliary.Chronology
 import SSSP.Local.LocalHierarchy
+import SSSP.Local.LocalConstructionWithStoredSmall
 import SSSP.Local.Substitution
-import SSSP.Evaluation.Normalization
+import SSSP.Evaluation.StoredNormalization
+import SSSP.Evaluation.StoredChildOrder
 import SSSP.Evaluation.ChildOrder
 import Mathlib.Basic.Real.Basic
 import Mathlib.Data.Finset.Card
@@ -18,10 +20,10 @@ Formalizes the per-atom local representation setup of Section 7.4:
    - Packages `atomSubgraph D cert r` as a `PosGraph` (`atomPosGraph`) and pairs it with
      `atomSpanningTree D cert r` (every edge `< 2 * q` by Lemma 7.5) into a
      `ReplaceableAtom (auxGraph D cert).toMultigraph (qVal D cert r)` (`atomReplaceable`).
-2. Proves link-count bounds for `constructLocal` (`H.links.length = D.M`) and `capLocalHierarchy`
+2. Proves link-count bounds for `constructLocalWithStoredSmall` (`H.links.length = D.M`) and `capLocalHierarchy`
    (`H.links.length ≤ D.N + n + res.H.links.length ≤ 8 * m + 7 * n`).
 3. Runs the 4-stage pipeline per atom in `Comp`:
-   `constructLocal` → `capLocalHierarchy` → `normalizeHierarchy` → `orderChildren`,
+   `constructLocalWithStoredSmall` → `capLocalHierarchy` → `normalizeHierarchy` → `orderChildren`,
    bounding:
    - Total local states across all atoms: `∑_r D_r.N ≤ 4 * G.n`.
    - Total local arcs across all atoms: `∑_r D_r.M ≤ 8 * G.m + 2 * G.n`.
@@ -157,38 +159,16 @@ theorem sum_atomPosGraph_m_le :
 
 end AtomReplaceable
 
-/-! ## Section 2: Link-Count Bounds for `constructLocal` and `capLocalHierarchy` -/
+/-! ## Section 2: Link-Count Bounds for `constructLocalWithStoredSmall` and `capLocalHierarchy` -/
 
 section LinkBounds
 
-/-- Every hierarchy built by `buildLaminarHierarchyWithRoot` uses `allArcLinks D`, hence has
-`links.length = D.M`. -/
-theorem buildLaminarHierarchyWithRoot_links_length {phys : Multigraph} {D : StateGraph phys}
-    {c0 : ℝ} (L : LaminarSpec D c0) :
-    (buildLaminarHierarchyWithRoot L).val.links.length = D.M := by
-  unfold buildLaminarHierarchyWithRoot
-  simp [allArcLinks]
-
-/-- The local hierarchy produced by `constructLocal G` has `H.links.length = D.M`. -/
-theorem constructLocal_links_length (G : PosGraph) :
-    (constructLocal G).val.H.links.length = (constructLocal G).val.D.M := by
-  by_cases hN : 2 * (L G.n) ^ 4 < G.n
-  · have heq : constructLocal G = constructLocalGeneral G hN := by
-      unfold constructLocal; rw [dif_pos hN]
-    rw [heq]
-    unfold constructLocalGeneral
-    simp only [Comp.bindWith_val, Comp.bind_val', Comp.emitN_val, Comp.pure_val]
-    unfold generalLocalHierarchyWithRoot
-    dsimp only
-    exact buildLaminarHierarchyWithRoot_links_length _
-  · have heq : constructLocal G = constructLocalSmall G := by
-      unfold constructLocal; rw [dif_neg hN]
-    rw [heq]
-    unfold constructLocalSmall
-    simp only [Comp.bindWith_val, Comp.bind_val', Comp.emitN_val, Comp.pure_val]
-    unfold exactMSTHierarchyWithRoot
-    dsimp only
-    exact buildLaminarHierarchyWithRoot_links_length _
+/-- The local hierarchy produced by `constructLocalWithStoredSmall G` has `H.links.length = D.M`. -/
+theorem constructLocalWithStoredSmall_links_length (G : PosGraph) :
+    (constructLocalWithStoredSmall G).val.H.links.length = (constructLocalWithStoredSmall G).val.D.M := by
+  have he : constructLocalWithStoredSmall G=constructLocal G := rfl
+  exact Eq.mpr (congrArg (fun run : Comp (LocalHierarchyResult G) =>
+    run.val.H.links.length=run.val.D.M) he) (constructLocal_links_length G)
 
 /-- `capLocalHierarchy atom res` appends `zeroLinks` (`res.D.N`) and `treeLinks`
 (`atom.spanTree.edges.card ≤ atom.graph.n`) to `res.H.links`. -/
@@ -196,34 +176,23 @@ theorem capLocalHierarchy_links_length_le {phys : Multigraph} {c : ℝ}
     (atom : ReplaceableAtom phys c) (res : LocalHierarchyResult atom.graph) :
     (capLocalHierarchy atom res).val.H.links.length ≤
       res.D.N + atom.graph.n + res.H.links.length := by
-  have htree_card : atom.spanTree.edges.card ≤ atom.graph.n := by
-    have h1 := atom.spanTree.card_edges atom.graph.n_pos
-    omega
-  unfold capLocalHierarchy
-  simp only [Comp.bind_val', Comp.pure_val]
-  split_ifs
-  · simp only [List.length_append, List.length_map, List.length_finRange, Finset.length_toList]
-    change res.D.N + atom.spanTree.edges.card + res.H.links.length ≤ _
-    omega
-  · simp only [List.length_append, List.length_map, List.length_finRange, Finset.length_toList]
-    change res.D.N + atom.spanTree.edges.card + res.H.links.length ≤ _
-    omega
+  exact capLocalHierarchy_links_length_bound atom res
 
-/-- Combined link-count bound for `capLocalHierarchy atom (constructLocal atom.graph).val`. -/
+/-- Combined link-count bound for `capLocalHierarchy atom (constructLocalWithStoredSmall atom.graph).val`. -/
 theorem capLocalHierarchy_constructLocal_links_le {phys : Multigraph} {c : ℝ}
     (atom : ReplaceableAtom phys c) :
-    (capLocalHierarchy atom (constructLocal atom.graph).val).val.H.links.length ≤
+    (capLocalHierarchy atom (constructLocalWithStoredSmall atom.graph).val).val.H.links.length ≤
       8 * atom.graph.m + 7 * atom.graph.n := by
-  set res := (constructLocal atom.graph).val
+  set res := (constructLocalWithStoredSmall atom.graph).val
   have h1 := capLocalHierarchy_links_length_le atom res
-  have h2 : res.H.links.length = res.D.M := constructLocal_links_length atom.graph
+  have h2 : res.H.links.length = res.D.M := constructLocalWithStoredSmall_links_length atom.graph
   have hN := res.N_le
   have hM := res.M_le
   omega
 
 end LinkBounds
 
-/-! ## Section 3: Per-Atom Local Pipeline (`constructLocal` → `cap` → `normalize` → `orderChildren`) -/
+/-! ## Section 3: Per-Atom Local Pipeline (`constructLocalWithStoredSmall` → `cap` → `normalize` → `orderChildren`) -/
 
 section AtomPipeline
 
@@ -238,23 +207,25 @@ structure AtomLocalBundle (hmst : T.IsMST) (r : Fin (auxGraph D cert).n)
   onh : OrderedNormalizedHierarchy cap.D
 
 /-- Execute the 4-stage local construction pipeline for a single non-root auxiliary atom `r`:
-1. `constructLocal` (Algorithm 3, Lemma 5.10)
+1. `constructLocalWithStoredSmall` (Algorithm 3, Lemma 5.10)
 2. `capLocalHierarchy` (Lemma 5.13)
 3. `normalizeHierarchy` (Lemma 4.3)
 4. `orderChildren` (Lemmas 4.4–4.5) -/
 noncomputable def buildAtomLocal (hmst : T.IsMST) (r : Fin (auxGraph D cert).n)
     (hr : r ≠ auxRoot D cert) : Comp (AtomLocalBundle D cert hmst r hr) :=
-  Comp.bind (constructLocal (atomReplaceable D cert hmst r hr).graph) fun res =>
+  Comp.bind (constructLocalWithStoredSmall (atomReplaceable D cert hmst r hr).graph) fun res =>
   Comp.bind (capLocalHierarchy (atomReplaceable D cert hmst r hr) res) fun cap =>
-  Comp.bind (normalizeHierarchy cap.H cap.isAnc_root) fun nh =>
-  Comp.bind (orderChildren nh) fun onh =>
+  Comp.bind (normalizeHierarchyStoredTwo cap.H cap.isAnc_root cap.c0_eq) fun nh =>
+  Comp.bind (orderChildrenStored nh) fun onh =>
     Comp.pure { cap := cap, onh := onh }
 
 /-- Explicit constant for per-atom and global local hierarchy construction. -/
-def C_atom_setup : ℝ := C_loc + 200000
+noncomputable def C_atom_setup : ℝ := C_loc + 200000 * (treeQueryOverhead : ℝ)
 
 theorem C_atom_setup_pos : 0 < C_atom_setup := by
-  unfold C_atom_setup C_loc; norm_num
+  have hκ : (1:ℝ) ≤ treeQueryOverhead := by exact_mod_cast treeQueryOverhead_pos
+  unfold C_atom_setup C_loc
+  positivity
 
 private theorem one_add_loglog_mono {n b : ℕ} (h : n ≤ b) :
     1 + Real.logb 2 (Real.logb 2 ((n : ℝ) + 4)) ≤
@@ -275,6 +246,7 @@ private theorem one_add_loglog_mono {n b : ℕ} (h : n ≤ b) :
   have hlog2 := Real.logb_le_logb_of_le (b := 2) (by norm_num) hpos1 hlog1
   linarith
 
+set_option maxHeartbeats 2000000 in
 /-- Per-atom construction cost bound: `O(m_r + n_r * (1 + log₂ log₂(b + 4)))`. -/
 theorem buildAtomLocal_cost_le (hmst : T.IsMST) (r : Fin (auxGraph D cert).n)
     (hr : r ≠ auxRoot D cert) :
@@ -284,14 +256,14 @@ theorem buildAtomLocal_cost_le (hmst : T.IsMST) (r : Fin (auxGraph D cert).n)
   unfold buildAtomLocal
   simp only [Comp.bind_cost', Comp.pure_cost, add_zero]
   set atom := atomReplaceable D cert hmst r hr
-  set res := (constructLocal atom.graph).val
+  set res := (constructLocalWithStoredSmall atom.graph).val
   set cap := (capLocalHierarchy atom res).val
-  set nh := (normalizeHierarchy cap.H cap.isAnc_root).val
-  have hc1 := constructLocal_cost_le atom.graph
+  set nh := (normalizeHierarchyStoredTwo cap.H cap.isAnc_root cap.c0_eq).val
+  have hc1 := constructLocalWithStoredSmall_cost_le atom.graph
   have hc2 := capLocalHierarchy_cost_le atom res
-  have hc3 := normalizeHierarchy_cost_le cap.H cap.isAnc_root
-  have hc4 : ((orderChildren nh).cost : ℝ) ≤ 6000 * ((cap.D.M : ℝ) + (cap.D.N : ℝ)) := by
-    exact_mod_cast orderChildren_cost_le nh
+  have hc3 := normalizeHierarchyStoredTwo_cost_le cap.H cap.isAnc_root cap.c0_eq
+  have hc4 : ((orderChildrenStored nh).cost : ℝ) ≤ 6000 * (treeQueryOverhead : ℝ) * ((cap.D.M : ℝ) + (cap.D.N : ℝ)) := by
+    exact_mod_cast orderChildrenStored_cost_le nh
   have hN : (cap.D.N : ℝ) ≤ 4 * (atom.graph.n : ℝ) := by exact_mod_cast cap.N_le
   have hM : (cap.D.M : ℝ) ≤ 8 * (atom.graph.m : ℝ) + 2 * (atom.graph.n : ℝ) := by
     exact_mod_cast cap.M_le
@@ -308,15 +280,24 @@ theorem buildAtomLocal_cost_le (hmst : T.IsMST) (r : Fin (auxGraph D cert).n)
   have hmul : (atom.graph.n : ℝ) * (1 + Real.logb 2 (Real.logb 2 ((atom.graph.n : ℝ) + 4))) ≤
       (atom.graph.n : ℝ) * (1 + Real.logb 2 (Real.logb 2 ((b : ℝ) + 4))) :=
     mul_le_mul_of_nonneg_left hll_mono hn_nn
-  change (((constructLocal atom.graph).cost +
+  change (((constructLocalWithStoredSmall atom.graph).cost +
     ((capLocalHierarchy atom res).cost +
-    ((normalizeHierarchy cap.H cap.isAnc_root).cost +
-     (orderChildren nh).cost)) : ℕ) : ℝ) ≤
+    ((normalizeHierarchyStoredTwo cap.H cap.isAnc_root cap.c0_eq).cost +
+     (orderChildrenStored nh).cost)) : ℕ) : ℝ) ≤
     C_atom_setup * ((atom.graph.m : ℝ) +
       (atom.graph.n : ℝ) * (1 + Real.logb 2 (Real.logb 2 ((b : ℝ) + 4))))
   push_cast
+  have hκ1 : (1:ℝ) ≤ treeQueryOverhead := by exact_mod_cast treeQueryOverhead_pos
+  have hκ0 : (0:ℝ) ≤ treeQueryOverhead := by linarith
+  have hNκ := mul_le_mul_of_nonneg_left hN hκ0
+  have hMκ := mul_le_mul_of_nonneg_left hM hκ0
+  have hLκ := mul_le_mul_of_nonneg_left hL hκ0
+  have hnκ := mul_le_mul_of_nonneg_right hκ1 hn_nn
+  have hmκ := mul_le_mul_of_nonneg_right hκ1 hm_nn
+  have hllκn := mul_le_mul_of_nonneg_left hll_ge2 (mul_nonneg hκ0 hn_nn)
   unfold C_atom_setup
-  nlinarith only [hc1, hc2, hc3, hc4, hN, hM, hL, hmul, hll_ge2, hn_nn, hm_nn, hC_loc_nn]
+  nlinarith only [hc1, hc2, hc3, hc4, hN, hM, hL, hmul, hll_ge2, hn_nn, hm_nn,
+    hC_loc_nn,hNκ,hMκ,hLκ,hnκ,hmκ,hllκn]
 
 /-- Duplicate-free list of all atom representatives paired with their non-root proofs. -/
 noncomputable def atomRepList (hmst : T.IsMST) :

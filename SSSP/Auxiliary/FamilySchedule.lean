@@ -1146,8 +1146,9 @@ noncomputable def familyScanCount (rt : Fin (auxGraph D cert).n) (k : ℕ) : ℕ
 noncomputable def atomActiveCells (r : Fin (auxGraph D cert).n) : ℕ :=
   Nat.floor (atomTreeWeight D cert r / qVal D cert r) + 2
 
-theorem atomTreeWeight_nonneg (r : Fin (auxGraph D cert).n) : 0 ≤ atomTreeWeight D cert r :=
-  Finset.sum_nonneg fun j _ => (atomSubgraph D cert r).w_nonneg j
+theorem atomTreeWeight_nonneg (r : Fin (auxGraph D cert).n) : 0 ≤ atomTreeWeight D cert r := by
+  unfold atomTreeWeight SpanningTree.totalWeight
+  exact Finset.sum_nonneg fun j _ => (atomSubgraph D cert r).w_nonneg j
 
 /-- **Sum of Family Scan Counts**: `∑_{F ∈ occupiedFamilies} familyScanCount F ≤ 267 * N`. -/
 theorem sum_familyScanCount_le (hmst : T.IsMST) :
@@ -1415,7 +1416,7 @@ noncomputable def buildFamilySchedule (hmst : T.IsMST) :
               totalActiveCells_le := sum_atomActiveCells_le D cert hmst }
 
 /-- Explicit constant for `buildFamilySchedule_cost_le`. -/
-def C_fam : ℝ := 50000
+noncomputable def C_fam : ℝ := 50000 * (treeQueryOverhead : ℝ)
 
 private theorem tau_four_mul_le_local (n : ℕ) : tau (4 * n) ≤ 2 * tau n := by
   have h1 : ((4 * n : ℕ) : ℝ) + 16 ≤ ((n : ℝ) + 16) ^ (2 : ℕ) := by
@@ -1458,11 +1459,11 @@ private theorem sfm_budget_4n_le (n : ℕ) (hn : 1 ≤ n) :
       ((400 + blocked1SFM.findCost + blockedSplitOverhead blocked1SFM) +
        (400 + dyadicSFM.findCost + blockedSplitOverhead dyadicSFM) + 80) +
       80 * Nat.clog 2 (sfmBlockSize (sfmBlockSize (4 * n))) := by
-    simp only [splitFindminSFM, blocked1SFM, blockedSFM, dyadicSFM]
+    simp only [splitFindminSFM, blocked1SFM, blockedSFM, dyadicSFM, specDyadicSFM]
     ring
   have hconst_nat : (400 + blocked1SFM.findCost + blockedSplitOverhead blocked1SFM) +
       (400 + dyadicSFM.findCost + blockedSplitOverhead dyadicSFM) + 80 ≤ 4000 := by
-    simp only [blocked1SFM, blockedSplitOverhead, blockedSFM, dyadicSFM]
+    simp only [blocked1SFM, blockedSplitOverhead, blockedSFM, dyadicSFM, specDyadicSFM]
     norm_num
   have hbs1 : sfmBlockSize (4 * n) ≤ L (4 * n) := by
     unfold sfmBlockSize L
@@ -1497,20 +1498,23 @@ theorem buildFamilySchedule_cost_le (hmst : T.IsMST) :
   simp only [Comp.bind_cost', Comp.emitN_cost, Comp.pure_cost, add_zero]
   set qCost := (buildTreeQueries (auxRootedForest D cert)).cost
   set sfmCost := (splitFindminSFM.init (k := 4 * G.n) (hk := by have := G.n_pos; omega) (fun _ => ⊤)).cost
-  have hq_cost : qCost ≤ 1100 * (G.n + 1) := by
-    have h1 : qCost ≤ 1100 * ((auxGraph D cert).n + 1) :=
+  have hq_cost : qCost ≤ 1100 * treeQueryOverhead * (G.n + 1) := by
+    have h1 : qCost ≤ 1100 * treeQueryOverhead * ((auxGraph D cert).n + 1) :=
       buildTreeQueries_cost_le (auxRootedForest D cert)
     have hn : (auxGraph D cert).n ≤ G.n := auxN_le_n D
-    omega
+    exact h1.trans (Nat.mul_le_mul_left _ (Nat.add_le_add_right hn 1))
   have hsfm_cost : sfmCost ≤ 4 * G.n * splitFindminSFM.budgetPerElem (4 * G.n) := by
     have h := splitFindminSFM.init_cost (k := 4 * G.n) (hk := by have := G.n_pos; omega) (fun _ => ⊤)
     change sfmCost + splitFindminSFM.remCost _ ≤ _ at h
     omega
   have hsfm_R : (sfmCost : ℝ) ≤ 40000 * (G.n : ℝ) * tau G.n :=
     le_trans (by exact_mod_cast hsfm_cost) (sfm_budget_4n_le G.n G.n_pos)
-  have hq_R : (qCost : ℝ) ≤ 2200 * (G.n : ℝ) := by
-    have h1 : 1 ≤ G.n := G.n_pos
-    have h2 : qCost ≤ 2200 * G.n := by omega
+  have hq_R : (qCost : ℝ) ≤ 2200 * (treeQueryOverhead : ℝ) * (G.n : ℝ) := by
+    have hn : G.n + 1 ≤ 2 * G.n := by have := G.n_pos; omega
+    have h2 : qCost ≤ 2200 * treeQueryOverhead * G.n := by
+      calc qCost ≤ (1100 * treeQueryOverhead) * (2 * G.n) :=
+            hq_cost.trans (Nat.mul_le_mul_left _ hn)
+        _ = _ := by ring
     exact_mod_cast h2
   have hn_aux : ((auxGraph D cert).n : ℝ) ≤ (G.n : ℝ) := by exact_mod_cast auxN_le_n D
   have hm_aux : ((auxGraph D cert).m : ℝ) ≤ (G.m : ℝ) := by exact_mod_cast auxMultigraph_m_le D cert
@@ -1519,9 +1523,18 @@ theorem buildFamilySchedule_cost_le (hmst : T.IsMST) :
   have htau2 : (2 : ℝ) ≤ tau G.n := tau_ge_two G.n
   have hn_nn : (0 : ℝ) ≤ (G.n : ℝ) := Nat.cast_nonneg _
   have hm_nn : (0 : ℝ) ≤ (G.m : ℝ) := Nat.cast_nonneg _
+  have hk : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
+  have hkm : (G.m : ℝ) ≤ (treeQueryOverhead : ℝ) * (G.m : ℝ) :=
+    le_mul_of_one_le_left hm_nn hk
+  have hkn : (G.n : ℝ) ≤ (treeQueryOverhead : ℝ) * (G.n : ℝ) :=
+    le_mul_of_one_le_left hn_nn hk
+  have hknt : (G.n : ℝ) * tau G.n ≤ (treeQueryOverhead : ℝ) * ((G.n : ℝ) * tau G.n) :=
+    le_mul_of_one_le_left (mul_nonneg hn_nn (by linarith)) hk
+  have hktau := mul_le_mul_of_nonneg_left htau2
+    (mul_nonneg (le_trans (by norm_num) hk) hn_nn)
   unfold C_fam
   push_cast at hscan hact ⊢
-  nlinarith only [hsfm_R, hq_R, hn_aux, hm_aux, hscan, hact, htau2, hn_nn, hm_nn]
+  nlinarith only [hsfm_R,hq_R,hn_aux,hm_aux,hscan,hact,hkm,hkn,hknt,hktau,hn_nn,hm_nn]
 
 end FamilyScheduleComp
 

@@ -7,7 +7,7 @@ import Mathlib.Tactic
 /-!
 # Comparison--Addition and Las Vegas Cost Model (Section 2)
 
-A closed, faithful operation model for algorithms on real-weighted graphs:
+Operation annotations and probability semantics for real-weighted graphs:
 - Real registers are opaque values supporting `realAdd`, `realCompare`,
   `realCopy`, `realZero`, and `realInf`, each costing 1 unit of time.
 - Combinatorial indices and counters use standard word operations
@@ -19,9 +19,16 @@ A closed, faithful operation model for algorithms on real-weighted graphs:
   termination (`∑' c, p c = 1`), exact correctness on every terminating run
   (`∀ c ∈ p.support, P c.val`), and exact expected running time
   `expectedCost p = ∑' c, p c * (c.cost : ENNReal)`.
+
+Implemented algorithms carry their operation counts in `Comp`. Cost theorems
+bound those implementations, and the audit checks that returned values consume
+the computed data and that permitted operations are charged. Mathematical
+constructions cannot be replaced by invented instruction budgets. External
+algorithm assumptions must be explicit, attributed Lean axioms.
 -/
 
 set_option autoImplicit false
+set_option backward.isDefEq.respectTransparency false
 
 namespace SSSP.Model
 
@@ -44,8 +51,8 @@ inductive Op where
   | randWord
   deriving DecidableEq, Repr
 
-/-- A deterministic traced computation returning a value together with its
-explicit sequence of executed primitive operations. -/
+/-- An instrumented deterministic computation. Implementation-level cost
+proofs and the operation audit justify its annotations. -/
 structure Comp (α : Type) where
   val : α
   trace : List Op
@@ -107,6 +114,28 @@ def emitN (op : Op) (k : ℕ) (a : α) : Comp α := ⟨a, List.replicate k op⟩
 @[simp] theorem emitN_cost (op : Op) (k : ℕ) (a : α) : (emitN op k a).cost = k :=
   List.length_replicate
 
+/-- Sequence a returned value with its erased provenance equality. This does
+not add an operation: it is monadic sequencing, used to prove recursive progress
+while the implementation consumes the value actually returned by the first run. -/
+def bindProduced (run : Comp α) (next : (value : α) → run.val=value → Comp β) : Comp β :=
+  let result := next run.val rfl
+  ⟨result.val,run.trace++result.trace⟩
+
+@[simp] theorem bindProduced_val (run : Comp α) (next : (value : α) → run.val=value → Comp β) :
+    (bindProduced run next).val=(next run.val rfl).val :=rfl
+@[simp] theorem bindProduced_cost (run : Comp α) (next : (value : α) → run.val=value → Comp β) :
+    (bindProduced run next).cost=run.cost+(next run.val rfl).cost :=by
+  exact List.length_append
+
+@[simp] theorem emit_bindProduced_val (op : Op) (value : α)
+    (next : (out : α) → (emit op value).val=out → Comp β) :
+    (bindProduced (emit op value) next).val=(next value rfl).val := rfl
+
+@[simp] theorem emit_bindProduced_cost (op : Op) (value : α)
+    (next : (out : α) → (emit op value).val=out → Comp β) :
+    (bindProduced (emit op value) next).cost=1+(next value rfl).cost := by
+  simp [bindProduced,cost,emit,Nat.add_comm]
+
 /-! ### Real-register comparison--addition primitives (unit cost) -/
 
 noncomputable def realAdd (a b : ℝ) : Comp ℝ := emit .realAdd (a + b)
@@ -119,16 +148,31 @@ noncomputable def realLt (a b : ℝ) : Comp Bool :=
 
 noncomputable def realMin (a b : ℝ) : Comp ℝ :=
   bind (realLe a b) fun cmp =>
-    if cmp then emit .realCopy a else emit .realCopy b
+  bind (emit .branch cmp) fun selected =>
+    if selected then emit .realCopy a else emit .realCopy b
 
 noncomputable def realMax (a b : ℝ) : Comp ℝ :=
   bind (realLe a b) fun cmp =>
-    if cmp then emit .realCopy b else emit .realCopy a
+  bind (emit .branch cmp) fun selected =>
+    if selected then emit .realCopy b else emit .realCopy a
 
-/-- Repeated doubling `2^j * x` takes `j` additions (`realAdd`). -/
-noncomputable def doubleReal : ℕ → ℝ → Comp ℝ
-  | 0, x => Comp.pure x
-  | j + 1, x => bind (doubleReal j x) fun y => realAdd y y
+/-- Repeated doubling with explicit fuel tests, dispatch, decrement and calls.
+The mathematical power is used only in the value theorem below. -/
+noncomputable def doubleReal (j : ℕ) (x : ℝ) : Comp ℝ :=
+  bindProduced (emit .wordCmp (decide (j=0))) fun zero sameZero =>
+  bindProduced (emit .branch zero) fun branch sameBranch =>
+  if stopped : branch=true then pure x else
+    have positive : j≠0 :=by
+      intro zeroJ
+      apply stopped
+      rw [←sameBranch,←sameZero]
+      change decide (j=0)=true
+      exact decide_eq_true zeroJ
+    bindProduced (emit .wordSub (j-1)) fun remaining sameRemaining =>
+    bind (realAdd x x) fun doubled=>
+    bind (emit .call ()) fun _=>doubleReal remaining doubled
+termination_by j
+decreasing_by simp_all only [emit_val];omega
 
 @[simp] theorem realAdd_val (a b : ℝ) : (realAdd a b).val = a + b := rfl
 @[simp] theorem realAdd_cost (a b : ℝ) : (realAdd a b).cost = 1 := rfl
@@ -141,7 +185,7 @@ theorem realMin_val (a b : ℝ) : (realMin a b).val = min a b := by
   · simp [h, min_eq_left h]
   · simp [h, min_eq_right (le_of_not_ge h)]
 
-theorem realMin_cost (a b : ℝ) : (realMin a b).cost = 2 := by
+theorem realMin_cost (a b : ℝ) : (realMin a b).cost = 3 := by
   unfold realMin realLe bind emit cost
   by_cases h : a ≤ b <;> simp [h]
 
@@ -151,21 +195,28 @@ theorem realMax_val (a b : ℝ) : (realMax a b).val = max a b := by
   · simp [h, max_eq_right h]
   · simp [h, max_eq_left (le_of_not_ge h)]
 
-theorem realMax_cost (a b : ℝ) : (realMax a b).cost = 2 := by
+theorem realMax_cost (a b : ℝ) : (realMax a b).cost = 3 := by
   unfold realMax realLe bind emit cost
   by_cases h : a ≤ b <;> simp [h]
 
 theorem doubleReal_val (j : ℕ) (x : ℝ) : (doubleReal j x).val = (2 : ℝ) ^ j * x := by
-  induction j with
-  | zero => simp [doubleReal]
+  induction j generalizing x with
+  | zero =>rw [doubleReal];simp only [emit_bindProduced_val,emit_val,decide_true,↓reduceDIte,pure_val,pow_zero,one_mul]
   | succ j ih =>
-    change (realAdd (doubleReal j x).val (doubleReal j x).val).val = _
-    rw [realAdd_val, ih]; ring
+    rw [doubleReal]
+    simp only [emit_bindProduced_val,emit_val,Nat.add_one_ne_zero,decide_false,
+      Bool.false_eq_true,↓reduceDIte,bind_val',realAdd_val,Nat.add_sub_cancel]
+    rw [ih,pow_succ]
+    ring
 
-theorem doubleReal_cost (j : ℕ) (x : ℝ) : (doubleReal j x).cost = j := by
-  induction j with
-  | zero => rfl
-  | succ j ih => simp [doubleReal, ih]
+theorem doubleReal_cost (j : ℕ) (x : ℝ) : (doubleReal j x).cost = 5*j+2 := by
+  induction j generalizing x with
+  | zero =>rw [doubleReal];simp only [emit_bindProduced_cost,emit_val,emit_cost,decide_true,↓reduceDIte,pure_cost]
+  | succ j ih =>
+    rw [doubleReal]
+    simp only [emit_bindProduced_cost,emit_val,emit_cost,Nat.add_one_ne_zero,decide_false,
+      Bool.false_eq_true,↓reduceDIte,bind_cost',realAdd_cost,Nat.add_sub_cancel,ih]
+    omega
 
 /-- Signed real value stored as a pair `(pos, neg)` representing `pos - neg`
 with `pos, neg ≥ 0` (Section 2). -/
@@ -198,53 +249,79 @@ theorem signedLe_val (a b : SignedReal) :
 
 theorem signedLe_cost (a b : SignedReal) : (signedLe a b).cost = 3 := rfl
 
-/-- Fold a `Comp`-returning step over a list, accumulating traces. -/
+/-- A list fold with explicit constructor dispatch, payload/link reads and
+callback/recursive invocation. Values supplied to the callback are handles or
+already represented values; the callback accounts for its own field accesses. -/
 def foldlM (f : β → α → Comp β) : β → List α → Comp β
-  | acc, [] => Comp.pure acc
-  | acc, a :: rest => bind (f acc a) fun acc' => foldlM f acc' rest
+  | acc, [] => bind (emit .branch ([] : List α)) fun _ => pure acc
+  | acc, a :: rest =>
+      bind (emit .branch (a::rest)) fun _ =>
+      bind (emit .arrayRead a) fun item =>
+      bindProduced (emit .arrayRead rest) fun tail _ =>
+      bind (emit .call ()) fun _ =>
+      bind (f acc item) fun next =>
+      bind (emit .call ()) fun _ => foldlM f next tail
+termination_by _ xs => xs.length
+decreasing_by all_goals (try simp_all only [emit_val]); simp_all
 
 theorem foldlM_cost_le (f : β → α → Comp β) (B : ℕ)
     (hB : ∀ acc a, (f acc a).cost ≤ B) (acc : β) (l : List α) :
-    (foldlM f acc l).cost ≤ B * l.length := by
+    (foldlM f acc l).cost ≤ (B+5)*l.length+1 := by
   induction l generalizing acc with
-  | nil => simp [foldlM]
+  | nil => simp [foldlM,bind_cost',emit_cost]
   | cons a rest ih =>
-    simp only [foldlM, bind_cost', List.length_cons]
+    simp only [foldlM,bind_cost',emit_bindProduced_cost,emit_cost,emit_val,List.length_cons]
     have h1 := hB acc a
     have h2 := ih (f acc a).val
     nlinarith
 
-/-- Binary search on a monotone predicate over `k` indices costs at most
-`fuel * (c + 2)` operations. -/
+/-- Counted binary search: fuel and bounds tests, address arithmetic,
+callback calls, dispatch and recursive calls all contribute to the trace. -/
 noncomputable def binarySearchAux (step : ℕ → Comp Bool) : ℕ → ℕ → ℕ → Comp ℕ
-  | 0, lo, _ => Comp.pure lo
+  | 0, lo, _ => bind (emit .wordCmp true) fun stop =>
+      bind (emit .branch stop) fun _ => pure lo
   | fuel + 1, lo, hi =>
+    bind (emit .wordCmp false) fun live =>
+    bind (emit .branch live) fun _ =>
     bind (emit .wordCmp (decide (hi ≤ lo))) fun done =>
-      if done then Comp.pure lo
+    bind (emit .branch done) fun done =>
+      if done then pure lo
       else
-        bind (emit .wordShift ((lo + hi) / 2)) fun mid =>
-          bind (step mid) fun ok =>
-            if ok then binarySearchAux step fuel lo mid
-            else binarySearchAux step fuel (mid + 1) hi
+        bind (emit .wordAdd (lo+hi)) fun total =>
+        bind (emit .wordShift (total/2)) fun mid =>
+        bind (emit .call ()) fun _ =>
+        bind (step mid) fun ok =>
+        bind (emit .branch ok) fun choose =>
+        bindProduced (emit .wordSub fuel) fun remaining _ =>
+        if choose then
+          bind (emit .call ()) fun _ => binarySearchAux step remaining lo mid
+        else
+          bind (emit .wordAdd (mid+1)) fun next =>
+          bind (emit .call ()) fun _ => binarySearchAux step remaining next hi
+termination_by fuel _ _ => fuel
+decreasing_by all_goals (try simp_all only [emit_val]); omega
 
 theorem binarySearchAux_cost_le (step : ℕ → Comp Bool) (c : ℕ)
     (hc : ∀ i, (step i).cost ≤ c) :
-    ∀ fuel lo hi, (binarySearchAux step fuel lo hi).cost ≤ fuel * (c + 2) := by
+    ∀ fuel lo hi, (binarySearchAux step fuel lo hi).cost ≤ fuel*(c+11)+2 := by
   intro fuel
   induction fuel with
-  | zero => intro lo hi; simp [binarySearchAux]
+  | zero => intro lo hi; simp [binarySearchAux,bind_cost',emit_cost]
   | succ fuel ih =>
     intro lo hi
-    simp only [binarySearchAux, bind_cost', emit_val, emit_cost]
-    by_cases hd : hi ≤ lo
-    · simp only [decide_eq_true hd, ↓reduceIte, pure_cost]; nlinarith
-    · simp only [decide_eq_false hd, Bool.false_eq_true, ↓reduceIte, bind_cost', emit_val, emit_cost]
-      have h1 := hc ((lo + hi) / 2)
-      by_cases hok : (step ((lo + hi) / 2)).val = true
-      · simp only [hok, ↓reduceIte]
-        have h2 := ih lo ((lo + hi) / 2); nlinarith
-      · simp only [hok, Bool.false_eq_true, ↓reduceIte]
-        have h2 := ih ((lo + hi) / 2 + 1) hi; nlinarith
+    simp only [binarySearchAux,bind_cost',emit_bindProduced_cost,emit_val,emit_cost]
+    by_cases hd : hi≤lo
+    · simp only [decide_eq_true hd,↓reduceIte,pure_cost]
+      nlinarith [Nat.zero_le (fuel*c)]
+    · simp only [decide_eq_false hd,Bool.false_eq_true,↓reduceIte,bind_cost',emit_bindProduced_cost,emit_val,emit_cost]
+      have h1 := hc ((lo+hi)/2)
+      by_cases hok : (step ((lo+hi)/2)).val=true
+      · simp only [hok,↓reduceIte,bind_cost',emit_bindProduced_cost,emit_val,emit_cost]
+        have h2 := ih lo ((lo+hi)/2)
+        nlinarith
+      · simp only [hok,Bool.false_eq_true,↓reduceIte,bind_cost',emit_bindProduced_cost,emit_val,emit_cost]
+        have h2 := ih ((lo+hi)/2+1) hi
+        nlinarith
 
 end Comp
 
@@ -807,9 +884,10 @@ private theorem uniformTrial_successProb (h : ℕ) (hh : 0 < h) :
   rw [← div_eq_mul_inv, ENNReal.div_le_iff_le_mul (Or.inl (by norm_num)) (Or.inl (by norm_num))]
   exact_mod_cast (show B ≤ h * 2 by omega)
 
-/-- Rejection-sampling uniform draw from `Fin h` (`h > 0`), matching Section 2:
-draws `⌈log₂ h⌉` bits in one word (`randWord`), rejecting outcomes `≥ h`.
-Succeeds with probability `h / 2^⌈log₂ h⌉ > 1/2`, so expected cost is `≤ 4` ops. -/
+/-- Legacy value-law reference for rejection sampling. Its two-event trial
+annotations omit the explicit loop controls and range preparation, so this is
+not the public executable sampler. `PreparedUniformRange` executes the counted
+word-based implementation; the bound below pertains only to this reference. -/
 noncomputable def uniformFin (h : ℕ) (hh : 0 < h) : LVComp (Fin h) :=
   repeatUntil (uniformTrial h hh) (lt_of_lt_of_le (by norm_num) (uniformTrial_successProb h hh))
 

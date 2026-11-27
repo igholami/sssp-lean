@@ -1,4 +1,5 @@
 import SSSP.Routing.FRTSeparation
+import SSSP.Routing.PermutationCache
 import SSSP.Model.Graph
 import Mathlib.Tactic
 
@@ -1385,7 +1386,7 @@ theorem prunedMultiDijkstra_spec (Q : Multigraph) (R : ℝ) (hR : 0 ≤ R)
 `Fin Q.n` via `uniformPerm`, then run `prunedMultiDijkstra Q R hR π`. -/
 noncomputable def assignCentersScale (Q : Multigraph) (R : ℝ) (hR : 0 ≤ R) :
     LVComp (Fin Q.n → Fin Q.n) :=
-  LVComp.seq (uniformPerm Q.n) fun π =>
+  LVComp.seq (uniformPermutationCache Q.n) fun π =>
     LVComp.ofComp (prunedMultiDijkstra Q R hR π)
 
 /-- Exact value distribution of `assignCentersScale`: the pushforward of `uniformPermPMF Q.n`
@@ -1394,7 +1395,7 @@ theorem valPMF_assignCentersScale (Q : Multigraph) (R : ℝ) (hR : 0 ≤ R) :
     valPMF (assignCentersScale Q R hR) =
       LVComp.pmfMap (fun π => firstCoveringCenter Q.dist R π) (uniformPermPMF Q.n) := by
   unfold assignCentersScale
-  rw [valPMF_seq, valPMF_uniformPerm]
+  rw [valPMF_seq, uniformPermutationCache_valPMF]
   have hfun : (fun π : Equiv.Perm (Fin Q.n) =>
       valPMF (LVComp.ofComp (prunedMultiDijkstra Q R hR π))) =
       (fun π : Equiv.Perm (Fin Q.n) => PMF.pure (firstCoveringCenter Q.dist R π)) := by
@@ -1417,9 +1418,9 @@ theorem lem_record_min {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t
       400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2) := by
   refine ⟨valPMF_assignCentersScale Q R hR, ?_⟩
   unfold assignCentersScale
-  rw [seq_expectedCost_exact, valPMF_uniformPerm]
-  have hcost_perm : LVComp.expectedCost (uniformPerm Q.n) ≤ 8 * (Q.n : ENNReal) :=
-    uniformPerm_expectedCost_le Q.n
+  rw [seq_expectedCost_exact, uniformPermutationCache_valPMF]
+  have hcost_perm : LVComp.expectedCost (uniformPermutationCache Q.n) ≤ 44 * (Q.n : ENNReal) :=
+    uniformPermutationCache_expectedCost Q.n
   set L := Nat.log 2 (Q.n + 1) + 1
   have hu_ge2 : 2 ≤ uParam t := by
     unfold uParam
@@ -1532,7 +1533,7 @@ theorem lem_record_min {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t
   have hL_real : (L : ℝ) ≤ (uParam t : ℝ) := Nat.cast_le.mpr hL_le_u
   have hu_real : (2 : ℝ) ≤ (uParam t : ℝ) := by exact_mod_cast hu_ge2
   have hbd_real :
-      (8 * (Q.n : ℝ)) +
+      (44 * (Q.n : ℝ)) +
         (60 * (L : ℝ) * ((Q.n : ℝ) + ((Q.n : ℝ) + 2 * (Q.m : ℝ)) * (uParam t : ℝ)) + 6 * (Q.n : ℝ)) ≤
       400 * (((Q.n : ℝ) + (Q.m : ℝ)) * (uParam t : ℝ) ^ 2) := by
     have hqn : (0 : ℝ) ≤ (Q.n : ℝ) := Nat.cast_nonneg _
@@ -1546,7 +1547,7 @@ theorem lem_record_min {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t
       have hu2 : (1 : ℝ) ≤ (uParam t : ℝ) ^ 2 := by nlinarith
       nlinarith
     nlinarith
-  have h8n_eq : (8 * (Q.n : ENNReal)) = ENNReal.ofReal (8 * (Q.n : ℝ)) := by
+  have hPermutation_eq : (44 * (Q.n : ENNReal)) = ENNReal.ofReal (44 * (Q.n : ℝ)) := by
     rw [ENNReal.ofReal_mul (by norm_num), ENNReal.ofReal_natCast, ENNReal.ofReal_ofNat]
   have h400_eq : (400 * ((Q.n + Q.m : ENNReal) * (uParam t : ENNReal) ^ 2)) =
       ENNReal.ofReal (400 * (((Q.n : ℝ) + (Q.m : ℝ)) * (uParam t : ℝ) ^ 2)) := by
@@ -1554,12 +1555,12 @@ theorem lem_record_min {t : ℕ} (ht : 2 ≤ t) (Q : Multigraph) (hn : Q.n ≤ t
       ENNReal.ofReal_add (Nat.cast_nonneg _) (Nat.cast_nonneg _),
       ENNReal.ofReal_pow (Nat.cast_nonneg _), ENNReal.ofReal_natCast,
       ENNReal.ofReal_natCast, ENNReal.ofReal_natCast, ENNReal.ofReal_ofNat]
-  calc LVComp.expectedCost (uniformPerm Q.n) +
+  calc LVComp.expectedCost (uniformPermutationCache Q.n) +
         ∑' π, uniformPermPMF Q.n π * LVComp.expectedCost (LVComp.ofComp (prunedMultiDijkstra Q R hR π))
-      ≤ ENNReal.ofReal (8 * (Q.n : ℝ)) +
+      ≤ ENNReal.ofReal (44 * (Q.n : ℝ)) +
         ENNReal.ofReal (60 * (L : ℝ) * ((Q.n : ℝ) + ((Q.n : ℝ) + 2 * (Q.m : ℝ)) * (uParam t : ℝ)) +
-          6 * (Q.n : ℝ)) := add_le_add (h8n_eq ▸ hcost_perm) htsum_le
-    _ = ENNReal.ofReal ((8 * (Q.n : ℝ)) +
+          6 * (Q.n : ℝ)) := add_le_add (hPermutation_eq ▸ hcost_perm) htsum_le
+    _ = ENNReal.ofReal ((44 * (Q.n : ℝ)) +
         (60 * (L : ℝ) * ((Q.n : ℝ) + ((Q.n : ℝ) + 2 * (Q.m : ℝ)) * (uParam t : ℝ)) +
           6 * (Q.n : ℝ))) := (ENNReal.ofReal_add (by positivity) (by positivity)).symm
     _ ≤ ENNReal.ofReal (400 * (((Q.n : ℝ) + (Q.m : ℝ)) * (uParam t : ℝ) ^ 2)) :=
@@ -1579,37 +1580,76 @@ abbrev scaleGraphPow2Val (Q : Multigraph) (k : ℕ) : Multigraph :=
     adj_nodup := Q.adj_nodup
     adj_sum_len := Q.adj_sum_len }
 
-/-- Scale every edge weight of a multigraph `Q` by a positive power of two `2 ^ k` via
-`Comp.doubleReal`, costing `Q.m * (k + 1)` operations. -/
+/-- Fill the actual scaled-weight array, retaining every computed double. -/
+noncomputable def scaleRoutingWeights (Q : Multigraph) (k : ℕ) :
+    (i : ℕ)  →  i  ≤  Q.m  →  (Fin Q.m  →  ℝ)  →  Comp (Fin Q.m  →  ℝ)
+  | 0,_,initial =>Comp.pure initial
+  | i+1,hi,initial =>
+    Comp.bind (scaleRoutingWeights Q k i (by omega) initial) fun previous =>
+    Comp.bind (Comp.doubleReal k (Q.w ⟨i,hi⟩)) fun weight =>
+      Comp.emit .arrayWrite (Function.update previous ⟨i,hi⟩ weight)
+
+ theorem scaleRoutingWeights_val (Q : Multigraph) (k : ℕ) :
+    ∀i hi initial e,(scaleRoutingWeights Q k i hi initial).val e=
+      if e.val < i then (2:ℝ)^k*Q.w e else initial e := by
+  intro i
+  induction i with
+  | zero =>intro hi initial e;simp [scaleRoutingWeights]
+  | succ i ih =>
+    intro hi initial e
+    simp only [scaleRoutingWeights,Comp.bind_val',Comp.doubleReal_val,Comp.emit_val]
+    by_cases same : e=(⟨i,hi⟩ : Fin Q.m)
+    · subst e
+      simp [Function.update_self]
+    · rw [Function.update_of_ne same,ih]
+      have different : e.val≠i := fun h =>same (Fin.ext h)
+      by_cases before : e.val < i
+      · simp [before,Nat.lt_succ_of_lt before]
+      · have after : i+1  ≤  e.val := by omega
+        simp [before,not_lt.mpr after]
+
+ theorem scaleRoutingWeights_cost (Q : Multigraph) (k : ℕ) :
+    ∀i hi initial,(scaleRoutingWeights Q k i hi initial).cost  ≤  i*(5*k+3) := by
+  intro i
+  induction i with
+  | zero =>intro hi initial;simp [scaleRoutingWeights]
+  | succ i ih =>
+    intro hi initial
+    simp only [scaleRoutingWeights,Comp.bind_cost',Comp.doubleReal_cost,Comp.emit_cost]
+    have h := ih (by omega) initial
+    have expansion : (i+1)*(5*k+3)=i*(5*k+3)+(5*k+3) := by ring
+    rw [expansion]
+    omega
+
+/-- Scale by additions and return the computed weight array. Structural graph
+fields stay shared with the input because scaling preserves incidence. -/
 noncomputable def scaleGraphPow2 (Q : Multigraph) (k : ℕ) : Comp Multigraph :=
-  let rec go : ∀ i : ℕ, i ≤ Q.m → (Fin Q.m → ℝ) → Comp (Fin Q.m → ℝ)
-    | 0, _, f => Comp.pure f
-    | i + 1, hi, f =>
-      Comp.bind (go i (by omega) f) fun f' =>
-      Comp.bind (Comp.doubleReal k (Q.w ⟨i, hi⟩)) fun w' =>
-        Comp.emit .arrayWrite (Function.update f' ⟨i, hi⟩ w')
-  Comp.bind (go Q.m (le_refl Q.m) (fun _ => 0)) fun _ =>
-    Comp.pure (scaleGraphPow2Val Q k)
+  let run := scaleRoutingWeights Q k Q.m (le_refl _) (fun _=>0)
+  have weights : run.val=(fun e =>(2:ℝ)^k*Q.w e) := by
+    funext e
+    rw [scaleRoutingWeights_val]
+    exact if_pos e.isLt
+  let actual : Multigraph := {Q with
+    w := run.val
+    w_nonneg := by
+      intro e
+      rw [weights]
+      exact mul_nonneg (by positivity) (Q.w_nonneg e) }
+  ⟨actual,run.trace⟩
 
-theorem scaleGraphPow2_val (Q : Multigraph) (k : ℕ) :
-    (scaleGraphPow2 Q k).val = scaleGraphPow2Val Q k := rfl
+ theorem scaleGraphPow2_val (Q : Multigraph) (k : ℕ) :
+    (scaleGraphPow2 Q k).val=scaleGraphPow2Val Q k := by
+  have weights : (scaleRoutingWeights Q k Q.m (le_refl _) (fun _=>0)).val=
+      (fun e =>(2:ℝ)^k*Q.w e) := by
+    funext e
+    rw [scaleRoutingWeights_val]
+    exact if_pos e.isLt
+  dsimp only [scaleGraphPow2,scaleGraphPow2Val]
+  simp only [weights]
 
-theorem scaleGraphPow2_cost_le (Q : Multigraph) (k : ℕ) :
-    (scaleGraphPow2 Q k).cost ≤ Q.m * (k + 1) := by
-  have hgo : ∀ (i : ℕ) (hi : i ≤ Q.m) (f : Fin Q.m → ℝ),
-      (scaleGraphPow2.go Q k i hi f).cost ≤ i * (k + 1) := by
-    intro i
-    induction i with
-    | zero => intro _ _; simp [scaleGraphPow2.go]
-    | succ i ih =>
-      intro hi f
-      simp only [scaleGraphPow2.go, Comp.bind_cost', Comp.emit_cost, Comp.doubleReal_cost]
-      have := ih (by omega) f
-      have hmul : (i + 1) * (k + 1) = i * (k + 1) + (k + 1) := by ring
-      omega
-  unfold scaleGraphPow2
-  simp only [Comp.bind_cost', Comp.pure_cost, add_zero]
-  exact hgo Q.m (le_refl Q.m) _
+ theorem scaleGraphPow2_cost_le (Q : Multigraph) (k : ℕ) :
+    (scaleGraphPow2 Q k).cost  ≤  Q.m*(5*k+3) :=
+  scaleRoutingWeights_cost Q k Q.m (le_refl _) _
 
 /-- Scaling all edge weights of `Q` by a positive constant `c > 0` scales all shortest-path
 distances by `c`. -/

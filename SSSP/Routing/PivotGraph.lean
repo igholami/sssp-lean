@@ -256,15 +256,22 @@ end PivotGraph
 (Definition 6.1): a sorted dictionary of input edge weights and a per-edge dictionary
 index witnessing `λ_e ≤ a_e` and a walk of length `≤ P * λ_e`. -/
 structure RouteCertificate (G : PivotGraph) where
-  P : ℝ
-  P_ge_one : 1 ≤ P
+  /-- Executed integer stretch register; the real denotation below is specification-only. -/
+  pCeil : ℕ
+  P_ge_one : 1 ≤ (pCeil : ℝ)
   dict : List ℝ
   dict_sorted : dict.Pairwise (· ≤ ·)
   certIdx : Fin G.M → Fin dict.length
   mem_range : ∀ e : Fin G.M, dict[(certIdx e).val]'(certIdx e).isLt ∈ Set.range G.a
   le_weight : ∀ e : Fin G.M, dict[(certIdx e).val]'(certIdx e).isLt ≤ G.a e
   exists_walk : ∀ e : Fin G.M,
-    ∃ p : G.Walk (G.u e) (G.v e), p.len ≤ P * dict[(certIdx e).val]'(certIdx e).isLt
+    ∃ p : G.Walk (G.u e) (G.v e), p.len ≤ (pCeil : ℝ) * dict[(certIdx e).val]'(certIdx e).isLt
+
+/-- Proof-only real interpretation of the retained integer stretch register. -/
+abbrev RouteCertificate.P {G : PivotGraph} (C : RouteCertificate G) : ℝ := (C.pCeil : ℝ)
+
+theorem RouteCertificate.pCeil_eq {G : PivotGraph} (C : RouteCertificate G) :
+    C.pCeil = Nat.ceil C.P := by simp [RouteCertificate.P]
 
 /-- Certificate weight `λ_e` assigned to edge `e`. -/
 def RouteCertificate.certWeight {G : PivotGraph} (C : RouteCertificate G) (e : Fin G.M) : ℝ :=

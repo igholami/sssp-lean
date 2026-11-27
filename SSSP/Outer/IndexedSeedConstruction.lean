@@ -38,7 +38,7 @@ noncomputable def buildIndexedSeeds {n k : ℕ} (block : Fin n → Fin k)
 
 theorem buildIndexedSeeds_cost {n k : ℕ} (block : Fin n → Fin k)
     (values : Fin n → WithTop ℝ) :
-    (buildIndexedSeeds block values).cost ≤ k + 8 * n := by
+    (buildIndexedSeeds block values).cost ≤ k + 13 * n+1 := by
   unfold buildIndexedSeeds
   simp only [Comp.bind_cost', buildIndexedOffers_val, buildIndexedOffers_cost,
     List.length_finRange]
@@ -66,5 +66,15 @@ theorem buildIndexedSeeds_correct {n k : ℕ} (block : Fin n → Fin k)
     have hh := Prod.mk.inj he
     rw [← hh.2]
     exact h x hh.1
+
+theorem buildIndexedSeeds_id_val {n : ℕ} (values : Fin n → WithTop ℝ) :
+    (buildIndexedSeeds (fun x => x) values).val = values := by
+  funext x
+  apply le_antisymm
+  · exact (buildIndexedSeeds_correct (fun x => x) values x _).mp (le_refl _) x rfl
+  · apply (buildIndexedSeeds_correct (fun x => x) values x _).mpr
+    intro y hy
+    subst y
+    exact le_refl _
 
 end SSSP.Outer

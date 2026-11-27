@@ -684,6 +684,149 @@ theorem DyadicNode.lo_lt_hi (u : DyadicNode) : u.lo < u.hi := by
   have : (u.idx + 1) * 2 ^ u.level = u.idx * 2 ^ u.level + 2 ^ u.level := by ring
   omega
 
+/-- Read stored candidates and compare each with the running minimum. -/
+noncomputable def foldStoredMin {ι : Type} {k : ℕ}
+    (read : ι → Comp (KeyEntry k)) : List ι → KeyEntry k → Comp (KeyEntry k)
+  | [], best => Comp.pure best
+  | i :: rest, best => Comp.bind (read i) fun candidate =>
+      Comp.bind (KeyEntry.compMin best candidate) fun next => foldStoredMin read rest next
+
+theorem foldStoredMin_cost {ι : Type} {k : ℕ} (read : ι → Comp (KeyEntry k))
+    (R : ℕ) (hr : ∀ i, (read i).cost ≤ R) (items : List ι) (best : KeyEntry k) :
+    (foldStoredMin read items best).cost ≤ (R+4)*items.length := by
+  induction items generalizing best with
+  | nil => simp [foldStoredMin]
+  | cons i rest ih =>
+    have h:=hr i
+    have hn:=ih (KeyEntry.compMin best (read i).val).val
+    simp only [foldStoredMin,Comp.bind_cost',KeyEntry.compMin_cost,List.length_cons,Nat.mul_add,Nat.mul_one]
+    omega
+
+theorem foldStoredMin_le_initial {ι : Type} {k : ℕ} (read : ι → Comp (KeyEntry k))
+    (items : List ι) (best : KeyEntry k) : (foldStoredMin read items best).val ≤ best := by
+  induction items generalizing best with
+  | nil => exact le_rfl
+  | cons i rest ih =>
+    simp only [foldStoredMin,Comp.bind_val']
+    exact (ih _).trans (by rw [KeyEntry.compMin_val]; exact min_le_left _ _)
+
+theorem foldStoredMin_le_item {ι : Type} {k : ℕ} (read : ι → Comp (KeyEntry k))
+    (items : List ι) (best : KeyEntry k) (i : ι) (hi : i∈items) :
+    (foldStoredMin read items best).val ≤ (read i).val := by
+  induction items generalizing best with
+  | nil => cases hi
+  | cons j rest ih =>
+    simp only [foldStoredMin,Comp.bind_val']
+    rcases List.mem_cons.mp hi with rfl | hi
+    · exact (foldStoredMin_le_initial read rest _).trans
+        (by rw [KeyEntry.compMin_val]; exact min_le_right _ _)
+    · exact ih _ hi
+
+theorem foldStoredMin_choice {ι : Type} {k : ℕ} (read : ι → Comp (KeyEntry k))
+    (items : List ι) (best : KeyEntry k) :
+    (foldStoredMin read items best).val = best ∨
+      ∃ i∈items, (foldStoredMin read items best).val=(read i).val := by
+  induction items generalizing best with
+  | nil => exact Or.inl rfl
+  | cons i rest ih =>
+    simp only [foldStoredMin,Comp.bind_val',KeyEntry.compMin_val]
+    rcases ih (min best (read i).val) with h | ⟨j,hj,he⟩
+    · by_cases hc : best≤(read i).val
+      · exact Or.inl (h.trans (min_eq_left hc))
+      · exact Or.inr ⟨i,List.mem_cons_self ..,h.trans (min_eq_right (le_of_not_ge hc))⟩
+    · exact Or.inr ⟨j,List.mem_cons_of_mem i hj,he⟩
+
+/-- One record read from an exposed dyadic node. Only combinatorial offsets
+are used as addresses. -/
+noncomputable def readRangeMinimumRecord {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (lo hi : ℕ) (hhi : hi≤k) (offset : Fin (hi-lo)) : Comp (KeyEntry k) :=
+  have hj : lo+offset.val<k := by omega
+  Comp.bind (Comp.emit .wordAdd (⟨lo+offset.val,hj⟩ : Fin k)) fun index =>
+    Comp.bind (Comp.emit .arrayRead (keys index)) fun value => Comp.pure ⟨value,index⟩
+
+@[simp] theorem readRangeMinimumRecord_val {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (lo hi : ℕ) (hhi : hi≤k) (offset : Fin (hi-lo)) :
+    (readRangeMinimumRecord keys lo hi hhi offset).val =
+      ⟨keys ⟨lo+offset.val,by omega⟩,⟨lo+offset.val,by omega⟩⟩ := rfl
+
+@[simp] theorem readRangeMinimumRecord_cost {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (lo hi : ℕ) (hhi : hi≤k) (offset : Fin (hi-lo)) :
+    (readRangeMinimumRecord keys lo hi hhi offset).cost=2 := rfl
+
+/-- Initialize the minimum of a newly exposed node by scanning its members,
+without calling the mathematical minimum operation. -/
+noncomputable def scanRangeMinimum {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (lo hi : ℕ) (hlo : lo<hi) (hhi : hi≤k) : Comp (KeyEntry k) :=
+  Comp.bind (Comp.emit .arrayRead (keys ⟨lo,by omega⟩)) fun first =>
+    foldStoredMin (readRangeMinimumRecord keys lo hi hhi) (List.finRange (hi-lo))
+      ⟨first,⟨lo,by omega⟩⟩
+
+theorem scanRangeMinimum_cost {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (lo hi : ℕ) (hlo : lo<hi) (hhi : hi≤k) :
+    (scanRangeMinimum keys lo hi hlo hhi).cost ≤ 1+6*(hi-lo) := by
+  have h:=foldStoredMin_cost (readRangeMinimumRecord keys lo hi hhi) 2
+    (by intro i; exact le_rfl) (List.finRange (hi-lo)) ⟨keys ⟨lo,by omega⟩,⟨lo,by omega⟩⟩
+  simp only [List.length_finRange] at h
+  simpa only [scanRangeMinimum,Comp.bind_cost',Comp.emit_cost,Comp.emit_val] using Nat.add_le_add_left h 1
+
+theorem scanRangeMinimum_val {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (lo hi : ℕ) (hlo : lo<hi) (hhi : hi≤k) :
+    (scanRangeMinimum keys lo hi hlo hhi).val = rangeMin keys lo hi hlo hhi := by
+  apply rangeMin_unique keys hlo hhi
+  · intro j hjlo hjhi
+    let offset : Fin (hi-lo) := ⟨j.val-lo,by omega⟩
+    have h:=foldStoredMin_le_item (readRangeMinimumRecord keys lo hi hhi)
+      (List.finRange (hi-lo)) ⟨keys ⟨lo,by omega⟩,⟨lo,by omega⟩⟩ offset (List.mem_finRange offset)
+    have he : (⟨lo+offset.val,by omega⟩ : Fin k)=j := by apply Fin.ext; dsimp [offset]; omega
+    simpa only [scanRangeMinimum,Comp.bind_val',Comp.emit_val,readRangeMinimumRecord_val,he] using h
+  · have h:=foldStoredMin_choice (readRangeMinimumRecord keys lo hi hhi)
+      (List.finRange (hi-lo)) ⟨keys ⟨lo,by omega⟩,⟨lo,by omega⟩⟩
+    rcases h with h | ⟨offset,_,h⟩
+    · exact ⟨⟨lo,by omega⟩,le_rfl,hlo,h⟩
+    · exact ⟨⟨lo+offset.val,by omega⟩,(by dsimp; omega),(by dsimp; omega),h⟩
+
+/-- Recompute a descriptor from its cached maximal-node minima; its work
+scales with the number of nodes, not the length of the represented interval. -/
+noncomputable def scanCachedNodeMinima {k : ℕ} (cache : DyadicNode → KeyEntry k)
+    (nodes : List DyadicNode) (initial : KeyEntry k) : Comp (KeyEntry k) :=
+  foldStoredMin (fun node=>Comp.emit .arrayRead (cache node)) nodes initial
+
+theorem scanCachedNodeMinima_cost {k : ℕ} (cache : DyadicNode → KeyEntry k)
+    (nodes : List DyadicNode) (initial : KeyEntry k) :
+    (scanCachedNodeMinima cache nodes initial).cost ≤ 5*nodes.length :=
+  foldStoredMin_cost _ 1 (fun _=>le_rfl) nodes initial
+
+theorem scanCachedNodeMinima_le {k : ℕ} (cache : DyadicNode → KeyEntry k)
+    (nodes : List DyadicNode) (initial : KeyEntry k) (node : DyadicNode) (hn : node∈nodes) :
+    (scanCachedNodeMinima cache nodes initial).val≤cache node :=
+  foldStoredMin_le_item _ nodes initial node hn
+
+/-- A descriptor minimum is reconstructed from cached node minima and the
+coverage invariant. No scan of the whole represented interval is performed. -/
+theorem scanCachedNodeMinima_range {k : ℕ} (keys : Fin k → WithTop ℝ)
+    (cache : DyadicNode → KeyEntry k) (nodes : List DyadicNode)
+    (initial : KeyEntry k) (lo hi : ℕ) (hlo : lo<hi) (hhi : hi≤k)
+    (hinit : ∃ j : Fin k, lo≤j.val ∧ j.val<hi ∧ initial=⟨keys j,j⟩)
+    (hcache : ∀ node∈nodes, ∃ (hn : node.lo<node.hi) (hk : node.hi≤k),
+      cache node=rangeMin keys node.lo node.hi hn hk ∧ lo≤node.lo ∧ node.hi≤hi)
+    (hcover : ∀ j : Fin k, lo≤j.val → j.val<hi →
+      ∃ node∈nodes, node.lo≤j.val ∧ j.val<node.hi) :
+    (scanCachedNodeMinima cache nodes initial).val=rangeMin keys lo hi hlo hhi := by
+  apply rangeMin_unique keys hlo hhi
+  · intro j hjlo hjhi
+    obtain ⟨node,hnodes,hj1,hj2⟩:=hcover j hjlo hjhi
+    obtain ⟨hn,hk,he,_,_⟩:=hcache node hnodes
+    exact (scanCachedNodeMinima_le cache nodes initial node hnodes).trans
+      (by rw [he]; exact rangeMin_le keys hn hk j hj1 hj2)
+  · rcases foldStoredMin_choice (fun node=>Comp.emit .arrayRead (cache node)) nodes initial
+      with he | ⟨node,hnodes,he⟩
+    · obtain ⟨j,hj1,hj2,hj⟩:=hinit
+      exact ⟨j,hj1,hj2,he.trans hj⟩
+    · obtain ⟨hn,hk,hm,hlo',hhi'⟩:=hcache node hnodes
+      obtain ⟨j,hj1,hj2,hj⟩:=rangeMin_mem keys hn hk
+      exact ⟨j,hlo'.trans hj1,hj2.trans_le hhi',he.trans (hm.trans hj)⟩
+
+
 /-- Ordered maximal dyadic nodes inside node `(level, idx)` contained in `[l, r)`. -/
 def dyadicDecompFrom : ℕ → ℕ → ℕ → ℕ → List DyadicNode
   | level, idx, l, r =>
@@ -1210,6 +1353,90 @@ noncomputable def dyadicDecrease {k : ℕ} {hk : 1 ≤ k} (st : DyadicState k hk
     descMin := Function.update st.descMin d newDM
   }
 
+/-- Read an old active-node minimum, or initialize a newly exposed node by an
+actual comparison scan. A node is active exactly when its first record points
+to it; no scan of the old node list is used for this test. -/
+noncomputable def refreshSplitNode {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (node : DyadicNode) : Comp (KeyEntry k) :=
+  Comp.bind (Comp.emit .wordCmp (decide (node.hi≤k))) fun _ =>
+    if hu : node.hi≤k then
+      let index : Fin k := ⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩
+      Comp.bind (Comp.emit .arrayRead (st.nodeOf index)) fun previous =>
+      Comp.bind (Comp.emit .wordCmp (decide (previous=node))) fun cached =>
+        if cached then Comp.emit .arrayRead (st.nodeMin node)
+        else scanRangeMinimum st.keys node.lo node.hi (DyadicNode.lo_lt_hi node) hu
+    else Comp.emit .arrayRead (st.nodeMin node)
+
+noncomputable def splitNodeScanWidth {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (node : DyadicNode) : ℕ :=
+  if hu : node.hi≤k then
+    if st.nodeOf ⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩=node then 0
+    else node.hi-node.lo
+  else 0
+
+theorem refreshSplitNode_cost {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (node : DyadicNode) :
+    (refreshSplitNode st node).cost ≤ 4+6*splitNodeScanWidth st node := by
+  unfold refreshSplitNode splitNodeScanWidth
+  simp only [Comp.bind_cost',Comp.emit_cost,Comp.emit_val]
+  by_cases hu : node.hi≤k
+  · simp only [hu,↓reduceDIte,Comp.bind_cost',Comp.emit_cost,Comp.emit_val]
+    by_cases hc : st.nodeOf ⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩=node
+    · simp [hc]
+    · have h:=scanRangeMinimum_cost st.keys node.lo node.hi (DyadicNode.lo_lt_hi node) hu
+      simp only [hc,decide_false,Bool.false_eq_true,↓reduceIte]
+      omega
+  · simp [hu]
+
+theorem refreshSplitNode_val {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (hvalid : DyadicValid st st.keys st.cuts) (node : DyadicNode) (hu : node.hi≤k) :
+    (refreshSplitNode st node).val=rangeMin st.keys node.lo node.hi (DyadicNode.lo_lt_hi node) hu := by
+  simp only [refreshSplitNode,Comp.bind_val',Comp.emit_val,hu,↓reduceDIte]
+  let index : Fin k:=⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩
+  by_cases hc : st.nodeOf index=node
+  · simp only [show st.nodeOf ⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩=node from hc,
+      decide_true,↓reduceIte,Comp.emit_val]
+    have hm:node∈dyadicDecomp (Nat.clog 2 k) (intervalLo st.cuts index.val)
+      (intervalHi k st.cuts index.val index.isLt) := hc ▸ (hvalid.2.2.1 index).1
+    obtain ⟨_,hn,hk,he⟩:=hvalid.2.2.2 index node hm
+    exact he
+  · simp only [show ¬ st.nodeOf ⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩=node from hc,
+      decide_false,Bool.false_eq_true,↓reduceIte,scanRangeMinimum_val]
+
+noncomputable def storeSplitNodeMinima {k : ℕ} {hk : 1≤k} (st : DyadicState k hk) :
+    List DyadicNode → (DyadicNode→KeyEntry k) → Comp (DyadicNode→KeyEntry k)
+  | [], cache => Comp.pure cache
+  | node::rest, cache => Comp.bind (refreshSplitNode st node) fun value =>
+      Comp.bind (Comp.emit .arrayWrite (Function.update cache node value)) fun next =>
+        storeSplitNodeMinima st rest next
+
+theorem storeSplitNodeMinima_val {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (nodes : List DyadicNode) (cache : DyadicNode→KeyEntry k) (node : DyadicNode) :
+    (storeSplitNodeMinima st nodes cache).val node=
+      if node∈nodes then (refreshSplitNode st node).val else cache node := by
+  induction nodes generalizing cache with
+  | nil => simp [storeSplitNodeMinima]
+  | cons n rest ih =>
+    simp only [storeSplitNodeMinima,Comp.bind_val',Comp.emit_val,ih]
+    by_cases hm:node∈rest
+    · simp [hm]
+    · by_cases he:node=n
+      · subst n; simp [hm,Function.update_self]
+      · simp [hm,he,Function.update_of_ne he]
+
+theorem storeSplitNodeMinima_cost {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (nodes : List DyadicNode) (cache : DyadicNode→KeyEntry k) :
+    (storeSplitNodeMinima st nodes cache).cost≤
+      5*nodes.length+6*(nodes.map (splitNodeScanWidth st)).sum := by
+  induction nodes generalizing cache with
+  | nil => simp [storeSplitNodeMinima]
+  | cons n rest ih =>
+    have h:=refreshSplitNode_cost st n
+    have hr:=ih (Function.update cache n (refreshSplitNode st n).val)
+    simp only [storeSplitNodeMinima,Comp.bind_cost',Comp.emit_cost,Comp.emit_val,
+      List.length_cons,List.map_cons,List.sum_cons,Nat.mul_add,Nat.mul_one]
+    omega
+
 /-- Helper for `dyadicSplit` parameterized by the looked-up interval bounds `(lo, hi)`
 and node list `oldNodes`. -/
 private noncomputable def dyadicSplitWith {k : ℕ} {hk : 1 ≤ k} (st : DyadicState k hk) (pos : Fin k)
@@ -1271,10 +1498,521 @@ noncomputable def dyadicSplit {k : ℕ} {hk : 1 ≤ k} (st : DyadicState k hk) (
   let lo := st.nodeOwner (st.nodeOf pos)
   dyadicSplitWith st pos lo (st.descHi lo) (st.descNodes lo)
 
+private def dyadicOverlap (node : DyadicNode) (a b : ℕ) : ℕ :=
+  min node.hi b-max node.lo a
+
+private theorem dyadicDecompFrom_overlap_sum_le (level idx lo hi a b : ℕ) :
+    ((dyadicDecompFrom level idx lo hi).map (fun u=>dyadicOverlap u a b)).sum≤
+      min ((idx+1)*2^level) b-max (idx*2^level) a := by
+  induction level generalizing idx with
+  | zero =>
+    unfold dyadicDecompFrom
+    dsimp only
+    split_ifs <;> simp [dyadicOverlap,DyadicNode.lo,DyadicNode.hi]
+  | succ d ih =>
+    unfold dyadicDecompFrom
+    dsimp only
+    split_ifs with hout hfull
+    · simp
+    · simp [dyadicOverlap,DyadicNode.lo,DyadicNode.hi]
+    · simp only [List.map_append,List.sum_append]
+      have hl:=ih (2*idx)
+      have hr:=ih (2*idx+1)
+      have ha:2*idx*2^d=idx*2^(d+1) := by rw [pow_succ]; ring
+      have hb:(2*idx+1+1)*2^d=(idx+1)*2^(d+1) := by rw [pow_succ]; ring
+      have ham:2*idx*2^d≤(2*idx+1)*2^d := Nat.mul_le_mul_right _ (by omega)
+      have hmb:(2*idx+1)*2^d≤(2*idx+1+1)*2^d := Nat.mul_le_mul_right _ (by omega)
+      rw [ha] at hl ham
+      rw [hb] at hr hmb
+      omega
+
+private theorem dyadicDecomp_overlap_sum_le (h lo hi a b : ℕ) :
+    ((dyadicDecomp h lo hi).map (fun u=>dyadicOverlap u a b)).sum≤b-a := by
+  have hh:=dyadicDecompFrom_overlap_sum_le h 0 lo hi a b
+  change ((dyadicDecomp h lo hi).map (fun u=>dyadicOverlap u a b)).sum≤_ at hh
+  omega
+
+private theorem splitNodeScanWidth_old {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (hvalid : DyadicValid st st.keys st.cuts) (pos : Fin k) (node : DyadicNode)
+    (hnode : node∈dyadicDecomp (Nat.clog 2 k) (intervalLo st.cuts pos.val)
+      (intervalHi k st.cuts pos.val pos.isLt)) : splitNodeScanWidth st node=0 := by
+  have hb:=dyadicDecompFrom_bounds (Nat.clog 2 k) 0 _ _ node hnode
+  have hu:node.hi≤k := hb.2.2.1.trans (intervalHi_le k st.cuts pos.val pos.isLt)
+  let index:Fin k:=⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩
+  have hi:=interval_eq_of_mem pos.isLt index.isLt hb.1
+    (lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hb.2.2.1)
+  have hp:st.nodeOf index=node := by
+    have hs:=hvalid.2.2.1 index
+    have hm:=hs.1
+    rw [hi.1,hi.2] at hm
+    exact dyadicDecompFrom_unique (Nat.clog 2 k) 0 _ _ (st.nodeOf index) node index.val
+      hm hnode hs.2.1 hs.2.2.1 (by exact le_rfl) (DyadicNode.lo_lt_hi node)
+  simp only [splitNodeScanWidth,hu,↓reduceDIte]
+  simp only [show st.nodeOf ⟨node.lo,lt_of_lt_of_le (DyadicNode.lo_lt_hi node) hu⟩=node from hp,
+    ↓reduceIte]
+
+private theorem splitNodeScanWidth_le_overlap {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (node : DyadicNode) (a b : ℕ)
+    (hzero_or : splitNodeScanWidth st node=0 ∨ (a≤node.lo ∧ node.hi≤b)) :
+    splitNodeScanWidth st node≤dyadicOverlap node a b := by
+  rcases hzero_or with hz | ⟨ha,hb⟩
+  · rw [hz]; exact Nat.zero_le _
+  · unfold dyadicOverlap splitNodeScanWidth
+    simp only [min_eq_left hb,max_eq_left ha]
+    split_ifs <;> omega
+
+private theorem splitNodeScanWidths_total_le {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (hvalid : DyadicValid st st.keys st.cuts) (pos : Fin k)
+    (hpos0:0<pos.val) (hposnot:pos.val∉st.cuts) :
+    let lo:=intervalLo st.cuts pos.val
+    let hi:=intervalHi k st.cuts pos.val pos.isLt
+    let nodes:=dyadicDecomp (Nat.clog 2 k) lo pos.val++dyadicDecomp (Nat.clog 2 k) pos.val hi
+    (nodes.map (splitNodeScanWidth st)).sum≤
+      match (dyadicDecomp (Nat.clog 2 k) lo hi).find?
+        (fun u=>decide (u.lo<pos.val ∧ pos.val<u.hi)) with
+      | none=>0
+      | some u=>u.hi-u.lo := by
+  dsimp only
+  let h:=Nat.clog 2 k
+  let lo:=intervalLo st.cuts pos.val
+  let hi:=intervalHi k st.cuts pos.val pos.isLt
+  have hc:=interval_insert_cases hpos0 pos.isLt hposnot
+  have hs:=dyadicDecompFrom_split h 0 lo hi pos.val hc.1 hc.2.1
+  cases hfind:(dyadicDecomp h lo hi).find? (fun u=>decide (u.lo<pos.val ∧ pos.val<u.hi)) with
+  | none =>
+    have hall:∀ n∈dyadicDecomp h lo pos.val++dyadicDecomp h pos.val hi,
+        n∈dyadicDecomp h lo hi := by
+      rcases hs with ⟨heq,_⟩ | ⟨u,hu,hu1,hu2,_⟩
+      · change dyadicDecomp h lo hi=dyadicDecomp h lo pos.val++dyadicDecomp h pos.val hi at heq
+        rw [← heq]; exact fun _ hn=>hn
+      · have hnot:=List.find?_eq_none.mp hfind u hu
+        simp [hu1,hu2] at hnot
+    simp only [List.map_append,List.sum_append]
+    have hz:∀ nodes:List DyadicNode, (∀ n∈nodes,n∈dyadicDecomp h lo hi)→
+        (nodes.map (splitNodeScanWidth st)).sum=0 := by
+      intro nodes hn
+      apply List.sum_eq_zero
+      intro value hv
+      obtain ⟨node,hm,rfl⟩:=List.mem_map.mp hv
+      exact splitNodeScanWidth_old st hvalid pos node (hn node hm)
+    rw [hz _ (fun n hn=>hall n (List.mem_append_left _ hn)),
+      hz _ (fun n hn=>hall n (List.mem_append_right _ hn))]
+  | some u =>
+    have hu:=List.mem_of_find?_eq_some hfind
+    have hpred:=List.find?_some hfind
+    have hup : u.lo<pos.val ∧ pos.val<u.hi := of_decide_eq_true hpred
+    have hreplace: (∀ n∈dyadicDecomp h lo pos.val,
+        n∈dyadicDecomp h lo hi ∨ (u.lo≤n.lo ∧ n.hi≤pos.val)) ∧
+        (∀ n∈dyadicDecomp h pos.val hi,
+        n∈dyadicDecomp h lo hi ∨ (pos.val≤n.lo ∧ n.hi≤u.hi)) := by
+      rcases hs with ⟨_,hn⟩ | ⟨v,hv,hv1,hv2,_,_,hl,hr⟩
+      · rcases hn u hu with hh | hh <;> omega
+      · have he:u=v := dyadicDecompFrom_unique h 0 lo hi u v pos.val hu hv
+          (by omega) (by omega) (by omega) (by omega)
+        subst v
+        constructor
+        · intro n hn
+          rcases hl n hn with hold | hnew
+          · exact Or.inl hold
+          · have hb:=dyadicDecompFrom_bounds u.level u.idx u.lo pos.val n hnew
+            exact Or.inr ⟨hb.1,hb.2.2.1⟩
+        · intro n hn
+          rcases hr n hn with hold | hnew
+          · exact Or.inl hold
+          · have hb:=dyadicDecompFrom_bounds u.level u.idx pos.val u.hi n hnew
+            exact Or.inr ⟨hb.1,hb.2.2.1⟩
+    have hl:( (dyadicDecomp h lo pos.val).map (splitNodeScanWidth st)).sum≤pos.val-u.lo := by
+      apply le_trans _ (dyadicDecomp_overlap_sum_le h lo pos.val u.lo pos.val)
+      apply List.sum_le_sum
+      intro n hn
+      apply splitNodeScanWidth_le_overlap st n u.lo pos.val
+      rcases hreplace.1 n hn with hold | hnew
+      · exact Or.inl (splitNodeScanWidth_old st hvalid pos n hold)
+      · exact Or.inr hnew
+    have hr:((dyadicDecomp h pos.val hi).map (splitNodeScanWidth st)).sum≤u.hi-pos.val := by
+      apply le_trans _ (dyadicDecomp_overlap_sum_le h pos.val hi pos.val u.hi)
+      apply List.sum_le_sum
+      intro n hn
+      apply splitNodeScanWidth_le_overlap st n pos.val u.hi
+      rcases hreplace.2 n hn with hold | hnew
+      · exact Or.inl (splitNodeScanWidth_old st hvalid pos n hold)
+      · exact Or.inr hnew
+    simp only [List.map_append,List.sum_append]
+    dsimp only [h,lo,hi] at hl hr ⊢
+    omega
+
+/-- The split's minimum fields are produced by member scans of exposed nodes
+and scans of cached node minima. Layout fields retain the dyadic cut layout. -/
+noncomputable def storedDyadicSplit {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (pos : Fin k) : Comp (DyadicState k hk) :=
+  let h:=Nat.clog 2 k
+  let lo:=st.nodeOwner (st.nodeOf pos)
+  let hi:=st.descHi lo
+  let oldNodes:=st.descNodes lo
+  let straddling? := oldNodes.find? (fun u=>decide (u.lo<pos.val ∧ pos.val<u.hi))
+  let leftNodes:=dyadicDecomp h lo pos.val
+  let rightNodes:=dyadicDecomp h pos.val hi
+  let nodeOf' : Fin k→DyadicNode := fun j =>
+    match straddling? with
+    | none => st.nodeOf j
+    | some u =>
+      if hju:u.lo≤j.val ∧ j.val<u.hi then
+        if hjp:j.val<pos.val then
+          if h1:lo≤j.val ∧ pos.val≤2^h then (pickNode h lo pos.val j h1.1 hjp h1.2).val
+          else st.nodeOf j
+        else
+          if h2:pos.val≤j.val ∧ j.val<hi ∧ hi≤2^h then
+            (pickNode h pos.val hi j h2.1 h2.2.1 h2.2.2).val
+          else st.nodeOf j
+      else st.nodeOf j
+  let nodeOwner' : DyadicNode→ℕ:=fun u=>
+    if u∈leftNodes then lo else if u∈rightNodes then pos.val else st.nodeOwner u
+  let leftIndex:Fin k:=if hl:lo<k then ⟨lo,hl⟩ else ⟨0,by omega⟩
+  Comp.bind (storeSplitNodeMinima st (leftNodes++rightNodes) st.nodeMin) fun cache =>
+  Comp.bind (Comp.emit .arrayRead (st.keys leftIndex)) fun firstLeft =>
+  Comp.bind (scanCachedNodeMinima cache leftNodes ⟨firstLeft,leftIndex⟩) fun leftMin =>
+  Comp.bind (Comp.emit .arrayRead (st.keys pos)) fun firstRight =>
+  Comp.bind (scanCachedNodeMinima cache rightNodes ⟨firstRight,pos⟩) fun rightMin =>
+  Comp.emit .arrayWrite
+    {keys:=st.keys,cuts:=insert pos.val st.cuts,nodeOf:=nodeOf',nodeMin:=cache,nodeOwner:=nodeOwner',
+     descHi:=Function.update (Function.update st.descHi lo pos.val) pos.val hi,
+     descNodes:=Function.update (Function.update st.descNodes lo leftNodes) pos.val rightNodes,
+     descMin:=Function.update (Function.update st.descMin lo leftMin) pos.val rightMin}
+
+theorem storedDyadicSplit_scan_cost {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (pos : Fin k) :
+    let lo:=st.nodeOwner (st.nodeOf pos)
+    let hi:=st.descHi lo
+    let nodes:=dyadicDecomp (Nat.clog 2 k) lo pos.val++dyadicDecomp (Nat.clog 2 k) pos.val hi
+    (storedDyadicSplit st pos).cost≤10*nodes.length+6*(nodes.map (splitNodeScanWidth st)).sum+3 := by
+  dsimp only
+  let lo:=st.nodeOwner (st.nodeOf pos)
+  let hi:=st.descHi lo
+  let left:=dyadicDecomp (Nat.clog 2 k) lo pos.val
+  let right:=dyadicDecomp (Nat.clog 2 k) pos.val hi
+  let cache:=(storeSplitNodeMinima st (left++right) st.nodeMin).val
+  let index:Fin k:=if hl:lo<k then ⟨lo,hl⟩ else ⟨0,by omega⟩
+  have hs:=storeSplitNodeMinima_cost st (left++right) st.nodeMin
+  have hl:=scanCachedNodeMinima_cost cache left ⟨st.keys index,index⟩
+  have hr:=scanCachedNodeMinima_cost cache right ⟨st.keys pos,pos⟩
+  unfold storedDyadicSplit
+  simp only [Comp.bind_cost',Comp.bind_val',Comp.emit_cost,Comp.emit_val,List.length_append]
+  change (storeSplitNodeMinima st (left++right) st.nodeMin).cost+(1+
+    ((scanCachedNodeMinima cache left ⟨st.keys index,index⟩).cost+(1+
+    ((scanCachedNodeMinima cache right ⟨st.keys pos,pos⟩).cost+1))))≤
+    10*(left.length+right.length)+6*((left++right).map (splitNodeScanWidth st)).sum+3
+  simp only [List.length_append] at hs
+  omega
+
+/-- Active cache entries agree with the semantic interval minima. Other entries
+are preserved, so no values for unused nodes have to be initialized. -/
+private theorem storedSplitCache_spec {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (hv:DyadicValid st st.keys st.cuts) (h lo pos hi : ℕ)
+    (hleft:pos≤k) (hright:hi≤k) :
+    (storeSplitNodeMinima st (dyadicDecomp h lo pos++dyadicDecomp h pos hi) st.nodeMin).val=
+      fun u=>if u∈dyadicDecomp h lo pos ∨ u∈dyadicDecomp h pos hi then
+        if hu:u.lo<u.hi ∧ u.hi≤k then rangeMin st.keys u.lo u.hi hu.1 hu.2
+        else ⟨st.keys ⟨0,by omega⟩,⟨0,by omega⟩⟩
+      else st.nodeMin u := by
+  funext u
+  rw [storeSplitNodeMinima_val]
+  by_cases hm:u∈dyadicDecomp h lo pos++dyadicDecomp h pos hi
+  · have hum:u.lo<u.hi ∧ u.hi≤k := by
+      rcases List.mem_append.mp hm with hl | hr
+      · have hb:=dyadicDecompFrom_bounds h 0 lo pos u hl
+        exact ⟨hb.2.1,hb.2.2.1.trans hleft⟩
+      · have hb:=dyadicDecompFrom_bounds h 0 pos hi u hr
+        exact ⟨hb.2.1,hb.2.2.1.trans hright⟩
+    rw [if_pos hm,if_pos (List.mem_append.mp hm),dif_pos hum]
+    exact refreshSplitNode_val st hv u hum.2
+  · rw [if_neg hm,if_neg (fun hh=>hm (List.mem_append.mpr hh))]
+
+private theorem pickNode_value_congr {k h lo₁ hi₁ lo₂ hi₂ : ℕ} {i : Fin k}
+    {hl₁ : lo₁ ≤ i.val} {hr₁ : i.val < hi₁} {hk₁ : hi₁ ≤ 2^h}
+    {hl₂ : lo₂ ≤ i.val} {hr₂ : i.val < hi₂} {hk₂ : hi₂ ≤ 2^h}
+    (hl : lo₁=lo₂) (hr : hi₁=hi₂) :
+    (pickNode h lo₁ hi₁ i hl₁ hr₁ hk₁).val=(pickNode h lo₂ hi₂ i hl₂ hr₂ hk₂).val := by
+  cases hl
+  cases hr
+  rfl
+
+/-- The comparison-driven split has exactly the old specified value on valid
+states. This is a value refinement, not an extra input correctness assumption. -/
+theorem storedDyadicSplit_val {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (hv:DyadicValid st st.keys st.cuts) (pos : Fin k)
+    (hpos0:0<pos.val) (hposnot:pos.val∉st.cuts) :
+    (storedDyadicSplit st pos).val=(dyadicSplit st pos).val := by
+  let h:=Nat.clog 2 k
+  let lo:=intervalLo st.cuts pos.val
+  let hi:=intervalHi k st.cuts pos.val pos.isLt
+  let left:=dyadicDecomp h lo pos.val
+  let right:=dyadicDecomp h pos.val hi
+  let cache:=(storeSplitNodeMinima st (left++right) st.nodeMin).val
+  have hp:=hv.2.2.1 pos
+  have hloeq:st.nodeOwner (st.nodeOf pos)=lo := hp.2.2.2.1
+  have hhieq:st.descHi lo=hi := hp.2.2.2.2.1
+  have hnodeseq:st.descNodes lo=dyadicDecomp h lo hi := hp.2.2.2.2.2.1
+  have hcuts:=interval_insert_cases hpos0 pos.isLt hposnot
+  have hlop:lo<pos.val := hcuts.1
+  have hphi:pos.val<hi := hcuts.2.1
+  have hhik:hi≤k := intervalHi_le k st.cuts pos.val pos.isLt
+  have hlok:lo<k := hlop.trans pos.isLt
+  let il:Fin k:=⟨lo,hlok⟩
+  have hceq:=storedSplitCache_spec st hv h lo pos.val hi pos.isLt.le hhik
+  have hc:∀ node, node∈left++right → ∀ (hn:node.lo<node.hi) (hk':node.hi≤k),
+      cache node=rangeMin st.keys node.lo node.hi hn hk' := by
+    intro node hm hn hk'
+    change (storeSplitNodeMinima st (left++right) st.nodeMin).val node=_
+    rw [storeSplitNodeMinima_val,if_pos hm]
+    exact refreshSplitNode_val st hv node hk'
+  have hlmin:(scanCachedNodeMinima cache left ⟨st.keys il,il⟩).val=
+      rangeMin st.keys lo pos.val hlop pos.isLt.le := by
+    apply scanCachedNodeMinima_range st.keys cache left ⟨st.keys il,il⟩ lo pos.val hlop pos.isLt.le
+    · exact ⟨il,le_rfl,hlop,rfl⟩
+    · intro node hm
+      have hb:=dyadicDecompFrom_bounds h 0 lo pos.val node hm
+      have hnk:=hb.2.2.1.trans pos.isLt.le
+      exact ⟨hb.2.1,hnk,hc node (List.mem_append_left _ hm) hb.2.1 hnk,hb.1,hb.2.2.1⟩
+    · intro j hj1 hj2
+      exact dyadicDecompFrom_cover h 0 lo pos.val j.val hj1 hj2 (by simp)
+        (lt_of_lt_of_le j.isLt (by simpa using (show k≤2^h from Nat.le_pow_clog (by norm_num) k)))
+  have hrmin:(scanCachedNodeMinima cache right ⟨st.keys pos,pos⟩).val=
+      rangeMin st.keys pos.val hi hphi hhik := by
+    apply scanCachedNodeMinima_range st.keys cache right ⟨st.keys pos,pos⟩ pos.val hi hphi hhik
+    · exact ⟨pos,le_rfl,hphi,rfl⟩
+    · intro node hm
+      have hb:=dyadicDecompFrom_bounds h 0 pos.val hi node hm
+      have hnk:=hb.2.2.1.trans hhik
+      exact ⟨hb.2.1,hnk,hc node (List.mem_append_right _ hm) hb.2.1 hnk,hb.1,hb.2.2.1⟩
+    · intro j hj1 hj2
+      exact dyadicDecompFrom_cover h 0 pos.val hi j.val hj1 hj2 (by simp)
+        (lt_of_lt_of_le j.isLt (by simpa using (show k≤2^h from Nat.le_pow_clog (by norm_num) k)))
+  unfold storedDyadicSplit dyadicSplit
+  simp only [hloeq,hhieq,hnodeseq]
+  unfold dyadicSplitWith
+  simp only [Comp.bind_val',Comp.emit_val,Comp.emitN_val]
+  simp only [show lo<k from hlok,↓reduceDIte]
+  change ({
+    keys := st.keys
+    cuts := insert pos.val st.cuts
+    nodeOf := _
+    nodeMin := cache
+    nodeOwner := _
+    descHi := _
+    descNodes := _
+    descMin := Function.update (Function.update st.descMin lo
+      (scanCachedNodeMinima cache left ⟨st.keys il,il⟩).val) pos.val
+      (scanCachedNodeMinima cache right ⟨st.keys pos,pos⟩).val} : DyadicState k hk)= _
+  rw [hlmin,hrmin]
+  simp only [show lo<pos.val ∧ pos.val≤k from ⟨hlop,pos.isLt.le⟩,↓reduceDIte,
+    show pos.val<hi ∧ hi≤k from ⟨hphi,hhik⟩]
+  congr 1
+  all_goals first
+    | exact hceq
+    | (funext j
+       split <;> (try rfl)
+       split_ifs <;> first
+         | rfl
+         | (apply pickNode_value_congr <;> first
+             | rfl
+             | exact hloeq
+             | simpa only [hloeq] using hhieq))
+
+/-- The executed member scans fit the same dyadic aggregate budget: newly
+exposed nodes partition the single straddling node. -/
+theorem storedDyadicSplit_cost_le {k : ℕ} {hk : 1≤k} (st : DyadicState k hk)
+    (hv:DyadicValid st st.keys st.cuts) (pos : Fin k)
+    (hpos0:0<pos.val) (hposnot:pos.val∉st.cuts) :
+    (storedDyadicSplit st pos).cost≤(dyadicSplit st pos).cost := by
+  let h:=Nat.clog 2 k
+  let lo:=intervalLo st.cuts pos.val
+  let hi:=intervalHi k st.cuts pos.val pos.isLt
+  let nodes:=dyadicDecomp h lo pos.val++dyadicDecomp h pos.val hi
+  have hp:=hv.2.2.1 pos
+  have hloeq:st.nodeOwner (st.nodeOf pos)=lo := hp.2.2.2.1
+  have hhieq:st.descHi lo=hi := hp.2.2.2.2.1
+  have hnodeseq:st.descNodes lo=dyadicDecomp h lo hi := hp.2.2.2.2.2.1
+  have hc:=storedDyadicSplit_scan_cost st pos
+  dsimp only at hc
+  rw [hloeq,hhieq] at hc
+  have hnodes:nodes.length≤4*h+2 := by
+    have hl:=dyadicDecompFrom_length_le h 0 lo pos.val
+    have hr:=dyadicDecompFrom_length_le h 0 pos.val hi
+    change (dyadicDecomp h lo pos.val).length≤2*h+1 at hl
+    change (dyadicDecomp h pos.val hi).length≤2*h+1 at hr
+    dsimp only [nodes]
+    rw [List.length_append]
+    omega
+  have hw:=splitNodeScanWidths_total_le st hv pos hpos0 hposnot
+  simp only [dyadicSplit,dyadicSplitWith,Comp.emitN_cost]
+  rw [hloeq,hnodeseq]
+  change (storedDyadicSplit st pos).cost≤20*(2*h+2)+8*
+    (match (dyadicDecomp h lo hi).find? (fun u=>decide (u.lo<pos.val ∧ pos.val<u.hi)) with
+      | none=>0 | some u=>u.hi-u.lo)
+  change (storedDyadicSplit st pos).cost≤10*nodes.length+6*(nodes.map (splitNodeScanWidth st)).sum+3 at hc
+  change (nodes.map (splitNodeScanWidth st)).sum≤_ at hw
+  dsimp only [h,lo,hi] at hw ⊢
+  omega
+
+/-- Initialize just the represented maximal-node minima. Unused table entries
+retain the supplied constant placeholder. -/
+noncomputable def initializeNodeMinima {k : ℕ} (keys : Fin k→WithTop ℝ) :
+    List DyadicNode→(DyadicNode→KeyEntry k)→Comp (DyadicNode→KeyEntry k)
+  | [], cache=>Comp.pure cache
+  | node::rest,cache=>
+    Comp.bind (Comp.emit .wordCmp (decide (node.hi≤k))) fun _=>
+      if hu:node.hi≤k then
+        Comp.bind (scanRangeMinimum keys node.lo node.hi (DyadicNode.lo_lt_hi node) hu) fun entry=>
+        Comp.bind (Comp.emit .arrayWrite (Function.update cache node entry)) fun next=>
+          initializeNodeMinima keys rest next
+      else initializeNodeMinima keys rest cache
+
+theorem initializeNodeMinima_val {k : ℕ} (keys : Fin k→WithTop ℝ)
+    (nodes : List DyadicNode) (cache : DyadicNode→KeyEntry k)
+    (node : DyadicNode) (hu:node.hi≤k) (hm:node∈nodes) :
+    (initializeNodeMinima keys nodes cache).val node=
+      rangeMin keys node.lo node.hi (DyadicNode.lo_lt_hi node) hu := by
+  induction nodes generalizing cache with
+  | nil=>cases hm
+  | cons n rest ih=>
+    simp only [initializeNodeMinima,Comp.bind_val',Comp.emit_val]
+    by_cases hn:n.hi≤k
+    · simp only [hn,↓reduceDIte,Comp.bind_val',Comp.emit_val,scanRangeMinimum_val]
+      by_cases hrest:node∈rest
+      · exact ih _ hrest
+      · have he:node=n := (List.mem_cons.mp hm).resolve_right hrest
+        subst n
+        have untouched:∀ (items:List DyadicNode) (initial:DyadicNode→KeyEntry k), node∉items→
+            (initializeNodeMinima keys items initial).val node=initial node := by
+          intro items
+          induction items with
+          | nil=>intro initial _;rfl
+          | cons j items ih=>
+            intro initial hnot
+            have hne:node≠j:=fun he=>hnot (List.mem_cons.mpr (Or.inl he))
+            have htail:node∉items:=fun hh=>hnot (List.mem_cons.mpr (Or.inr hh))
+            simp only [initializeNodeMinima,Comp.bind_val',Comp.emit_val]
+            split_ifs with hj
+            · simp only [Comp.bind_val',Comp.emit_val]
+              rw [ih _ htail,Function.update_of_ne hne]
+            · exact ih _ htail
+        rw [untouched _ _ hrest,Function.update_self]
+    · simp only [hn,↓reduceDIte]
+      apply ih cache
+      rcases List.mem_cons.mp hm with he | hh
+      · subst n;exact False.elim (hn hu)
+      · exact hh
+
+theorem initializeNodeMinima_cost {k : ℕ} (keys : Fin k→WithTop ℝ)
+    (nodes : List DyadicNode) (cache : DyadicNode→KeyEntry k) :
+    (initializeNodeMinima keys nodes cache).cost≤
+      3*nodes.length+6*(nodes.map (fun node=>node.hi-node.lo)).sum := by
+  induction nodes generalizing cache with
+  | nil=>simp [initializeNodeMinima]
+  | cons node rest ih=>
+    simp only [initializeNodeMinima,Comp.bind_cost',Comp.emit_cost,Comp.emit_val,
+      List.length_cons,List.map_cons,List.sum_cons,Nat.mul_add,Nat.mul_one]
+    split_ifs with hu
+    · have hs:=scanRangeMinimum_cost keys node.lo node.hi (DyadicNode.lo_lt_hi node) hu
+      have hr:=ih (Function.update cache node (scanRangeMinimum keys node.lo node.hi
+        (DyadicNode.lo_lt_hi node) hu).val)
+      simp only [Comp.bind_cost',Comp.emit_cost,Comp.emit_val]
+      omega
+    · have hr:=ih cache;omega
+
+noncomputable def storedDyadicInit {k : ℕ} (hk:1≤k) (keys:Fin k→WithTop ℝ) : Comp (DyadicState k hk) :=
+  let h:=Nat.clog 2 k
+  let nodes:=dyadicDecomp h 0 k
+  Comp.bind (Comp.emit .arrayRead (keys ⟨0,by omega⟩)) fun first=>
+  Comp.bind (initializeNodeMinima keys nodes (fun _=>⟨first,⟨0,by omega⟩⟩)) fun cache=>
+  Comp.bind (scanCachedNodeMinima cache nodes ⟨first,⟨0,by omega⟩⟩) fun allMin=>
+  Comp.emitN .arrayWrite (8*k+10*(2*h+1))
+    {keys:=keys,cuts:=∅,
+     nodeOf:=fun i=>(pickNode h 0 k i (Nat.zero_le _) i.isLt (Nat.le_pow_clog (by norm_num) k)).val,
+     nodeMin:=cache,nodeOwner:=fun _=>0,descHi:=fun _=>k,descNodes:=fun _=>nodes,descMin:=fun _=>allMin}
+
+theorem storedDyadicInit_valid {k : ℕ} (hk:1≤k) (keys:Fin k→WithTop ℝ) :
+    DyadicValid (storedDyadicInit hk keys).val keys ∅ := by
+  let h:=Nat.clog 2 k
+  let nodes:=dyadicDecomp h 0 k
+  let first:KeyEntry k:=⟨keys ⟨0,by omega⟩,⟨0,by omega⟩⟩
+  let cache:=(initializeNodeMinima keys nodes (fun _=>first)).val
+  have hc:∀ u∈nodes, ∀ (hlo:u.lo<u.hi) (hhi:u.hi≤k), cache u=rangeMin keys u.lo u.hi hlo hhi := by
+    intro u hu hlo hhi
+    exact initializeNodeMinima_val keys nodes (fun _=>first) u hhi hu
+  have hall:(scanCachedNodeMinima cache nodes first).val=rangeMin keys 0 k (by omega) (le_refl k) := by
+    apply scanCachedNodeMinima_range keys cache nodes first 0 k (by omega) (le_refl k)
+    · exact ⟨⟨0,by omega⟩,le_rfl,by omega,rfl⟩
+    · intro u hu
+      have hb:=dyadicDecompFrom_bounds h 0 0 k u hu
+      exact ⟨hb.2.1,hb.2.2.1,hc u hu hb.2.1 hb.2.2.1,hb.1,hb.2.2.1⟩
+    · intro j hj1 hj2
+      exact dyadicDecompFrom_cover h 0 0 k j.val hj1 hj2 (by simp)
+        (lt_of_lt_of_le j.isLt (by simpa using (show k≤2^h from Nat.le_pow_clog (by norm_num) k)))
+  unfold storedDyadicInit DyadicValid
+  simp only [Comp.bind_val',Comp.emit_val,Comp.emitN_val]
+  refine ⟨trivial,trivial,?_,?_⟩
+  · intro i
+    simp only [intervalLo_empty,intervalHi_empty]
+    have hp:=(pickNode h 0 k i (Nat.zero_le _) i.isLt (Nat.le_pow_clog (by norm_num) k)).property
+    refine ⟨hp.1,hp.2.1,hp.2.2,trivial,trivial,trivial,?_⟩
+    change (scanCachedNodeMinima cache nodes first).val=specFindMin keys ∅ i
+    rw [hall]
+    simp only [specFindMin,intervalLo_empty,intervalHi_empty]
+  · intro i u hu
+    simp only [intervalLo_empty,intervalHi_empty] at hu ⊢
+    have hb:=dyadicDecompFrom_bounds h 0 0 k u hu
+    exact ⟨trivial,hb.2.1,hb.2.2.1,hc u hu hb.2.1 hb.2.2.1⟩
+
+private theorem dyadicInit_width_sum {k : ℕ} (h:ℕ) :
+    ((dyadicDecomp h 0 k).map (fun node=>node.hi-node.lo)).sum≤k := by
+  have hm:((dyadicDecomp h 0 k).map (fun node=>node.hi-node.lo)).sum=
+      ((dyadicDecomp h 0 k).map (fun node=>dyadicOverlap node 0 k)).sum := by
+    congr 1
+    apply List.map_congr_left
+    intro node hn
+    have hb:=dyadicDecompFrom_bounds h 0 0 k node hn
+    simp [dyadicOverlap,min_eq_left hb.2.2.1]
+  rw [hm]
+  exact dyadicDecomp_overlap_sum_le h 0 k 0 k
+
+theorem storedDyadicInit_cost {k : ℕ} (hk:1≤k) (keys:Fin k→WithTop ℝ) :
+    (storedDyadicInit hk keys).cost+dyadicRemCost (storedDyadicInit hk keys).val≤80*k*(1+Nat.clog 2 k) := by
+  let h:=Nat.clog 2 k
+  let nodes:=dyadicDecomp h 0 k
+  let first:KeyEntry k:=⟨keys ⟨0,by omega⟩,⟨0,by omega⟩⟩
+  let cache:=(initializeNodeMinima keys nodes (fun _=>first)).val
+  have hn:nodes.length≤2*h+1 := dyadicDecompFrom_length_le h 0 0 k
+  have hw: (nodes.map (fun node=>node.hi-node.lo)).sum≤k := dyadicInit_width_sum h
+  have hi:=initializeNodeMinima_cost keys nodes (fun _=>first)
+  have hd:=scanCachedNodeMinima_cost cache nodes first
+  have hpow:∀x:ℕ,x≤2^x := by
+    intro x
+    induction x with
+    | zero=>simp
+    | succ x ih=>have hh:1≤2^x:=Nat.one_le_two_pow;rw [pow_succ];omega
+  have hlog:h≤k:=Nat.clog_le_of_le_pow (hpow k)
+  have hp:(∑ i:Fin k,(pickNode h 0 k i (Nat.zero_le _) i.isLt (Nat.le_pow_clog (by norm_num) k)).val.level)≤k*h := by
+    calc _≤∑ _i:Fin k,h := by
+          apply Finset.sum_le_sum
+          intro i _
+          exact (dyadicDecompFrom_bounds h 0 0 k _
+            (pickNode h 0 k i (Nat.zero_le _) i.isLt (Nat.le_pow_clog (by norm_num) k)).property.1).2.2.2.1
+         _=k*h:=by simp
+  unfold storedDyadicInit dyadicRemCost dyadicPotential
+  simp only [Comp.bind_cost',Comp.bind_val',Comp.emit_cost,Comp.emit_val,Comp.emitN_cost,Comp.emitN_val,
+    Finset.card_empty,Nat.sub_zero]
+  change 1+((initializeNodeMinima keys nodes (fun _=>first)).cost+
+    ((scanCachedNodeMinima cache nodes first).cost+(8*k+10*(2*h+1))))+
+    (20*(2*h+2)*(k-1)+8*(∑ i:Fin k,(pickNode h 0 k i (Nat.zero_le _) i.isLt
+      (Nat.le_pow_clog (by norm_num) k)).val.level))≤80*k*(1+h)
+  have hk1:k-1≤k:=Nat.sub_le k 1
+  nlinarith
+
 /-- **Lemma 3.10 (`lem:dyadic-minima`)**: The dyadic representation as an `SFMFamily`
 with `initSplitBudget k = 80 * k * (1 + Nat.clog 2 k)` and `O(1)` worst-case
 `decrease`, `findMin`, and `descId`. -/
-noncomputable def dyadicSFM : SFMFamily where
+noncomputable def specDyadicSFM : SFMFamily where
   State := DyadicState
   Valid := DyadicValid
   remCost := dyadicRemCost
@@ -1836,6 +2574,44 @@ noncomputable def dyadicSFM : SFMFamily where
     simp only [Comp.bind_val', Comp.emit_val, Comp.bind_cost', Comp.emit_cost]
     exact ⟨(hval.2.2.1 i).2.2.2.1, le_refl _⟩
 
+/-- Public dyadic implementation: comparisons initialize active minima, expose
+only the cut node's members, and refresh descriptors from cached minima. The
+state invariant and aggregate constants are unchanged. -/
+noncomputable def dyadicSFM : SFMFamily :=
+  {specDyadicSFM with
+    init := fun {k hk} keys=>storedDyadicInit hk keys
+    split := fun st pos=>storedDyadicSplit st pos
+    init_valid := by
+      intro k hk keys
+      exact storedDyadicInit_valid hk keys
+    init_cost := by
+      intro k hk keys
+      have h:=storedDyadicInit_cost hk keys
+      change (storedDyadicInit hk keys).cost+dyadicRemCost (storedDyadicInit hk keys).val≤
+        k*(80*(1+Nat.clog 2 k))
+      nlinarith
+    split_valid := by
+      intro k hk st keys cuts pos hvc hval hpos0 hposnot
+      change DyadicValid st keys cuts at hval
+      have hv:DyadicValid st st.keys st.cuts := by
+        simpa only [hval.1,hval.2.1] using hval
+      rw [storedDyadicSplit_val st hv pos hpos0 (by simpa only [hval.2.1] using hposnot)]
+      exact specDyadicSFM.split_valid st keys cuts pos hvc hval hpos0 hposnot
+    split_cost := by
+      intro k hk st keys cuts pos hvc hval hpos0 hposnot
+      change DyadicValid st keys cuts at hval
+      have hv:DyadicValid st st.keys st.cuts := by
+        simpa only [hval.1,hval.2.1] using hval
+      have hnot:pos.val∉st.cuts := by simpa only [hval.2.1] using hposnot
+      have he:=storedDyadicSplit_val st hv pos hpos0 hnot
+      have hc:=storedDyadicSplit_cost_le st hv pos hpos0 hnot
+      have hb:=specDyadicSFM.split_cost st keys cuts pos hvc hval hpos0 hposnot
+      change (storedDyadicSplit st pos).cost+dyadicRemCost (storedDyadicSplit st pos).val≤dyadicRemCost st
+      rw [he]
+      change (dyadicSplit st pos).cost+dyadicRemCost (dyadicSplit st pos).val≤dyadicRemCost st at hb
+      omega}
+
+
 end DyadicMinima
 
 /-! ## Section 5: Generic One-Level Blocking Functor (Lemma 3.11) -/
@@ -2304,6 +3080,81 @@ private theorem initLowerBlocksAux_spec (Lower : SFMFamily) {k : ℕ} (keys : Fi
       rw [hset, Finset.sum_insert hnot, add_comm]
 
 /-- Initialize `BlockedState Lower k hk` in `O(k) + upper.init + ∑ lower.init` ops. -/
+/- Materialize each lower block's minimum by executing its query and storing
+its shifted original-record identifier. -/
+private noncomputable def queryLowerBlockMinima (Lower:SFMFamily) {k:ℕ}
+    (lower:(b:Fin (sfmNumBlocks k))→Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b)) :
+    List (Fin (sfmNumBlocks k))→(Fin (sfmNumBlocks k)→KeyEntry k)→
+      Comp (Fin (sfmNumBlocks k)→KeyEntry k)
+  | [],out=>Comp.pure out
+  | b::rest,out=>
+    Comp.bind (Comp.emit .arrayRead (lower b)) fun block=>
+    Comp.bind (Lower.findMin block ⟨0,sfmBlockLen_pos b⟩) fun entry=>
+    Comp.bind (Comp.emit .arrayWrite (Function.update out b (shiftKeyEntry b entry))) fun next=>
+      queryLowerBlockMinima Lower lower rest next
+
+private theorem queryLowerBlockMinima_val (Lower:SFMFamily) {k:ℕ}
+    (lower:(b:Fin (sfmNumBlocks k))→Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b))
+    (blocks:List (Fin (sfmNumBlocks k))) (out:Fin (sfmNumBlocks k)→KeyEntry k)
+    (b:Fin (sfmNumBlocks k)) :
+    (queryLowerBlockMinima Lower lower blocks out).val b=
+      if b∈blocks then shiftKeyEntry b (Lower.findMin (lower b) ⟨0,sfmBlockLen_pos b⟩).val else out b := by
+  induction blocks generalizing out with
+  | nil=>simp [queryLowerBlockMinima]
+  | cons c rest ih=>
+    simp only [queryLowerBlockMinima,Comp.bind_val',Comp.emit_val,ih]
+    by_cases hm:b∈rest
+    · simp [hm]
+    · by_cases he:b=c
+      · subst c;simp [hm,Function.update_self]
+      · simp [hm,he,Function.update_of_ne he]
+
+private theorem queryLowerBlockMinima_cost (Lower:SFMFamily) {k:ℕ}
+    (lower:(b:Fin (sfmNumBlocks k))→Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b))
+    (hb:∀b,(Lower.findMin (lower b) ⟨0,sfmBlockLen_pos b⟩).cost≤Lower.findCost)
+    (blocks:List (Fin (sfmNumBlocks k))) (out:Fin (sfmNumBlocks k)→KeyEntry k) :
+    (queryLowerBlockMinima Lower lower blocks out).cost≤(Lower.findCost+2)*blocks.length := by
+  induction blocks generalizing out with
+  | nil=>simp [queryLowerBlockMinima]
+  | cons b rest ih=>
+    have h:=hb b
+    have hr:=ih (Function.update out b (shiftKeyEntry b (Lower.findMin (lower b) ⟨0,sfmBlockLen_pos b⟩).val))
+    simp only [queryLowerBlockMinima,Comp.bind_cost',Comp.bind_val',Comp.emit_cost,Comp.emit_val,
+      List.length_cons,Nat.mul_add,Nat.mul_one]
+    omega
+
+private noncomputable def buildLowerBlockMinima (Lower:SFMFamily) {k:ℕ} (hk:1≤k)
+    (lower:(b:Fin (sfmNumBlocks k))→Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b)) :
+    Comp (Fin (sfmNumBlocks k)→KeyEntry k) :=
+  queryLowerBlockMinima Lower lower (List.finRange (sfmNumBlocks k))
+    (fun _=>⟨⊤,⟨0,by omega⟩⟩)
+
+@[simp] private theorem buildLowerBlockMinima_val (Lower:SFMFamily) {k:ℕ} (hk:1≤k)
+    (lower:(b:Fin (sfmNumBlocks k))→Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b)) :
+    (buildLowerBlockMinima Lower hk lower).val=
+      fun b=>shiftKeyEntry b (Lower.findMin (lower b) ⟨0,sfmBlockLen_pos b⟩).val := by
+  funext b
+  simp [buildLowerBlockMinima,queryLowerBlockMinima_val]
+
+private theorem buildLowerBlockMinima_cost (Lower:SFMFamily) {k:ℕ} (hk:1≤k)
+    (lower:(b:Fin (sfmNumBlocks k))→Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b))
+    (hb:∀b,(Lower.findMin (lower b) ⟨0,sfmBlockLen_pos b⟩).cost≤Lower.findCost) :
+    (buildLowerBlockMinima Lower hk lower).cost≤sfmNumBlocks k*(Lower.findCost+2) := by
+  have h:=queryLowerBlockMinima_cost Lower lower hb (List.finRange (sfmNumBlocks k))
+    (fun _=>⟨⊤,⟨0,by omega⟩⟩)
+  simpa only [buildLowerBlockMinima,List.length_finRange,Nat.mul_comm] using h
+
+private theorem initializedLowerBlockMinima_cost (Lower:SFMFamily) {k:ℕ} (hk:1≤k) (keys:Fin k→WithTop ℝ) :
+    (buildLowerBlockMinima Lower hk
+      (fun b=>(initLowerBlocksAux Lower keys (sfmNumBlocks k) (le_refl _)).val b b.isLt)).cost≤
+      sfmNumBlocks k*(Lower.findCost+2) := by
+  apply buildLowerBlockMinima_cost
+  intro b
+  have he:=(initLowerBlocksAux_spec Lower keys (sfmNumBlocks k) (le_refl _)).1 b b.isLt
+  rw [he]
+  exact (Lower.findMin_spec _ (blockLocalKeys keys b) ∅ ⟨0,sfmBlockLen_pos b⟩
+    (validCuts_empty _) (Lower.init_valid (blockLocalKeys keys b))).2
+
 noncomputable def blockedInit (Lower : SFMFamily) {k : ℕ} (hk : 1 ≤ k)
     (keys : Fin k → WithTop ℝ) : Comp (BlockedState Lower k hk) :=
   let k' := sfmNumBlocks k
@@ -2311,9 +3162,7 @@ noncomputable def blockedInit (Lower : SFMFamily) {k : ℕ} (hk : 1 ≤ k)
   Comp.bind (initLowerBlocksAux Lower keys k' (le_refl _)) fun lowerAux =>
   let lower : (b : Fin k') → Lower.State (sfmBlockLen k b) (sfmBlockLen_pos b) :=
     fun b => lowerAux b b.isLt
-  -- Read each block's minimum from `lower b` (cost `k' * (Lower.findCost + 2)`)
-  Comp.bind (Comp.emitN .arrayRead (k' * (Lower.findCost + 2))
-    (fun b : Fin k' => shiftKeyEntry b (Lower.findMin (lower b) ⟨0, sfmBlockLen_pos b⟩).val)) fun blockMinEntry =>
+  Comp.bind (buildLowerBlockMinima Lower hk lower) fun blockMinEntry =>
   let proxyKeys : Fin k' → WithTop ℝ := fun b => (blockMinEntry b).key
   Comp.bind (dyadicSFM.init (k := k') (hk := hk') proxyKeys) fun upper =>
   Comp.bind (dyadicSFM.findMin upper ⟨0, hk'⟩) fun uMin =>
@@ -2484,7 +3333,7 @@ private theorem dyadic_upper_budget_le {k : ℕ} (hk : 1 ≤ k) :
       Nat.clog_le_of_le_pow (id_le_two_pow_sfm (k + 1))
     dsimp only [B, sfmBlockSize]
     omega
-  dsimp only [dyadicSFM]
+  dsimp only [dyadicSFM,specDyadicSFM]
   have hk'B' : k' * B ≤ k + B := le_trans hk'B (Nat.sub_le _ 1)
   have h1 : k' * (1 + Nat.clog 2 k') ≤ k' * (1 + B) := Nat.mul_le_mul_left k' (by omega)
   have h2 : k' * (1 + B) = k' + k' * B := by ring
@@ -3903,7 +4752,7 @@ noncomputable def blockedSFM (Lower : SFMFamily) : SFMFamily where
   init_valid := by
     intro k hk keys
     unfold blockedInit BlockedValid
-    simp only [Comp.bind_val', Comp.emitN_val, Comp.emit_val]
+    simp only [Comp.bind_val', Comp.emitN_val, Comp.emit_val, buildLowerBlockMinima_val]
     set k' := sfmNumBlocks k
     have hk' := sfmNumBlocks_pos hk
     have hlowAux := (initLowerBlocksAux_spec Lower keys k' (le_refl _)).1
@@ -3961,11 +4810,12 @@ noncomputable def blockedSFM (Lower : SFMFamily) : SFMFamily where
     intro k hk keys
     unfold blockedInit blockedRemCost
     simp only [Comp.bind_cost', Comp.emitN_cost, Comp.emit_cost, Comp.bind_val',
-      Comp.emitN_val, Comp.emit_val, Finset.card_empty, Nat.sub_zero]
+      Comp.emitN_val, Comp.emit_val, buildLowerBlockMinima_val, Finset.card_empty, Nat.sub_zero]
     set k' := sfmNumBlocks k
     have hk' := sfmNumBlocks_pos hk
     have hk'_le : k' ≤ k := sfmNumBlocks_le hk
     have hlowSpec := initLowerBlocksAux_spec Lower keys k' (le_refl _)
+    have hblockQueries:=initializedLowerBlockMinima_cost Lower hk keys
     have hlow_sum_cost : (initLowerBlocksAux Lower keys k' (le_refl _)).cost +
         ∑ b : Fin k', Lower.remCost ((initLowerBlocksAux Lower keys k' (le_refl _)).val b b.isLt) ≤
         k * Lower.budgetPerElem (sfmBlockSize k) := by
@@ -4614,5 +5464,13 @@ theorem splitFindmin_spec {k : ℕ} (hk : 1 ≤ k)
   have hq_nn : (0 : ℝ) ≤ (SFMOp.numDecreases ops : ℝ) := Nat.cast_nonneg _
   have hq'_nn : (0 : ℝ) ≤ (SFMOp.numQueries ops : ℝ) := Nat.cast_nonneg _
   nlinarith
+
+/-- Interval bounds from the paper decomposition, exposed for the stored
+node/cache correctness proofs. This is an erased mathematical facade. -/
+theorem dyadicDecompFrom_interval_bounds (height idx lower upper : ℕ) (node : DyadicNode)
+    (member : node∈dyadicDecompFrom height idx lower upper) :
+    lower ≤ node.lo ∧ node.lo < node.hi ∧ node.hi ≤ upper := by
+  have bounds := dyadicDecompFrom_bounds height idx lower upper node member
+  exact ⟨bounds.1,bounds.2.1,bounds.2.2.1⟩
 
 end SSSP.Primitives

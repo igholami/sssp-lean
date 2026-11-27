@@ -11,20 +11,21 @@ open SSSP.Model SSSP.Primitives SSSP.Local SSSP.Evaluation
 theorem evaluateOuter_correct {G : PosGraph} (s : Fin G.n)
     (R : OuterHierarchyResult G) :
     ∀ v, ((evaluateOuter s R).val v : WithTop ℝ) = G.toMultigraph.dist s v := by
-  have heval := evalHierarchy_correct (mkOuterSeeded s R)
-    (pruneHierarchyLinks_isExactAnc R.H_out R.isAnc_root)
-    [(R.nativeEntry s, 0)] (outer_reducedInit_eq s R)
+  have heval := evalHierarchy_correct (mkOuterSeededStored s R)
+    (buildPrunedOrderedHierarchy_exactAnc R.H_out R.c0_eq R.isAnc_root)
+    [(R.nativeEntry s, 0)] (outer_reducedInitStored_eq s R)
   apply evaluateOuter_exact_of_emission_bounds s R
   · intro x
-    simpa only [mkOuterSeeded, targetDist_single] using heval.1 x
+    simpa only [mkOuterSeededStored,mkOuterSeededForHierarchy, targetDist_single] using heval.1 x
   · intro x hx
-    simpa only [mkOuterSeeded, targetDist_single] using heval.2 x hx
+    simpa only [mkOuterSeededStored,mkOuterSeededForHierarchy, targetDist_single] using heval.2 x hx
 
 /-- Every terminating positive-graph outcome contains exact physical distances. -/
 theorem positiveShortestPaths_correct (G : PosGraph) (s : Fin G.n) :
     LVComp.AlwaysCorrect (positiveShortestPaths G s)
       (fun d => ∀ v, (d v : WithTop ℝ) = G.toMultigraph.dist s v) :=
-  positiveShortestPaths_correct_of_evaluateOuter G s (evaluateOuter_correct s)
+  positiveShortestPaths_correct_of_evaluateOuter G s
+    (fun R => evaluateOuter_correct (G := scaledPosGraph G 7) s R)
 
 /-- Algorithm 7 returns exact original distances and a shortest-path tree on
 all terminating runs, including disconnected graphs and zero-length edges. -/

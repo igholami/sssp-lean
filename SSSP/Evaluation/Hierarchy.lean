@@ -160,6 +160,13 @@ structure OrderedHierarchy {phys : Multigraph} (D : StateGraph phys) where
              (isAnc b (leaf lk.x) ∧ isAnc a (leaf lk.y))))
         c1 c2
 
+  /-- Stored comparison thresholds. Semantic constructors may use the default;
+  the implemented normalizer materializes these entries with counted additions. -/
+  linkBoundHeight : Fin K → ℝ := fun u => c0 * height u
+  linkBoundHeight_eq : ∀ u, linkBoundHeight u = c0 * height u := by
+    intro u
+    rfl
+
 /-- Target distance `δ(v) = min_i { c_i + d(v_i, v) }` from a finite list of
 weighted physical sources `(v_i, c_i)`. -/
 noncomputable def targetDist (phys : Multigraph)

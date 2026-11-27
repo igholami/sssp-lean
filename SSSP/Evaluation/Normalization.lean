@@ -1,4 +1,8 @@
+import SSSP.Evaluation.FoldTraceCongruence
 import SSSP.Evaluation.Hierarchy
+import SSSP.Evaluation.RuntimeDoublingTable
+import SSSP.Primitives.FoldProperties
+import SSSP.Primitives.EulerTourConstruction
 import SSSP.Primitives.TreeQueries
 import SSSP.Primitives.SearchSelect
 import Mathlib.Basic.Real.Basic
@@ -27,6 +31,7 @@ condition `H.IsExactAnc`):
 -/
 
 set_option autoImplicit false
+set_option backward.isDefEq.respectTransparency false
 
 namespace SSSP.Evaluation
 
@@ -465,7 +470,7 @@ private noncomputable def classifyLinks {phys : Multigraph} {D : StateGraph phys
       | some C =>
         Comp.bind (Comp.emit .arrayRead (H.isInternal C)) fun isInt =>
           if isInt then
-            Comp.bind (Comp.realLe lk.weight (H.c0 * H.height C)) fun wOk =>
+            Comp.bind (Comp.realLe lk.weight (H.linkBoundHeight C)) fun wOk =>
               if wOk then
                 if h1 : H.depth C + 1 ≤ H.depth (H.leaf lk.x) then
                   if h2 : H.depth C + 1 ≤ H.depth (H.leaf lk.y) then
@@ -487,7 +492,7 @@ private theorem classifyLinks_len_le {phys : Multigraph} {D : StateGraph phys}
   induction ls with
   | nil => simp [classifyLinks]
   | cons lk rest ih =>
-    unfold classifyLinks; simp only [Comp.bind_val', List.length_cons]
+    unfold classifyLinks; simp only [H.linkBoundHeight_eq, Comp.bind_val', List.length_cons]
     cases (idx.queryLCA (H.leaf lk.x) (H.leaf lk.y)).val with
     | none => dsimp only; omega
     | some C =>
@@ -511,14 +516,14 @@ private theorem classifyLinks_len_le {phys : Multigraph} {D : StateGraph phys}
 
 private theorem classifyLinks_cost_le {phys : Multigraph} {D : StateGraph phys}
     (H : OrderedHierarchy D) (idx : TreeQueryIndex H.toForest) (ls : List (PhysLink D)) :
-    (classifyLinks H idx ls).cost ≤ 55 * ls.length := by
+    (classifyLinks H idx ls).cost ≤ 55 * treeQueryOverhead * ls.length := by
   induction ls with
   | nil => simp [classifyLinks]
   | cons lk rest ih =>
-    unfold classifyLinks; simp only [Comp.bind_cost', List.length_cons]
+    unfold classifyLinks; simp only [H.linkBoundHeight_eq, Comp.bind_cost', List.length_cons]
     have hq := idx.queryLCA_cost_le (H.leaf lk.x) (H.leaf lk.y)
     cases (idx.queryLCA (H.leaf lk.x) (H.leaf lk.y)).val with
-    | none => dsimp only; omega
+    | none => dsimp only; nlinarith [treeQueryOverhead_pos]
     | some C =>
       dsimp only; simp only [Comp.bind_cost', Comp.emit_cost]
       by_cases hInt : (Comp.emit .arrayRead (H.isInternal C)).val = true
@@ -533,12 +538,12 @@ private theorem classifyLinks_cost_le {phys : Multigraph} {D : StateGraph phys}
               have hla2 := idx.queryLA_cost_le (H.leaf lk.y) (H.depth C + 1) h2
               by_cases hne : (Comp.emit .wordCmp (decide ((idx.queryLA (H.leaf lk.x) (H.depth C + 1) h1).val ≠
                   (idx.queryLA (H.leaf lk.y) (H.depth C + 1) h2).val))).val = true
-              · simp only [hne, ↓reduceIte, Comp.bind_cost', Comp.emit_cost]; omega
-              · simp only [hne, Bool.false_eq_true, ↓reduceIte]; omega
-            · simp only [h2, ↓reduceDIte]; omega
-          · simp only [h1, ↓reduceDIte]; omega
-        · simp only [hw, Bool.false_eq_true, ↓reduceIte]; omega
-      · simp only [hInt, Bool.false_eq_true, ↓reduceIte]; omega
+              · simp only [hne, ↓reduceIte, Comp.bind_cost', Comp.emit_cost]; nlinarith [treeQueryOverhead_pos]
+              · simp only [hne, Bool.false_eq_true, ↓reduceIte]; nlinarith [treeQueryOverhead_pos]
+            · simp only [h2, ↓reduceDIte]; nlinarith [treeQueryOverhead_pos]
+          · simp only [h1, ↓reduceDIte]; nlinarith [treeQueryOverhead_pos]
+        · simp only [hw, Bool.false_eq_true, ↓reduceIte]; nlinarith [treeQueryOverhead_pos]
+      · simp only [hInt, Bool.false_eq_true, ↓reduceIte]; nlinarith [treeQueryOverhead_pos]
 
 private theorem classifyLinks_spec {phys : Multigraph} {D : StateGraph phys}
     (H : OrderedHierarchy D) (hex : H.IsExactAnc) (idx : TreeQueryIndex H.toForest)
@@ -588,7 +593,7 @@ private theorem classifyLinks_spec {phys : Multigraph} {D : StateGraph phys}
     have hval_lca := idx.queryLCA_val (H.leaf lk.x) (H.leaf lk.y)
     constructor
     · intro r hr
-      unfold classifyLinks at hr; simp only [Comp.bind_val', hval_lca] at hr
+      unfold classifyLinks at hr; simp only [H.linkBoundHeight_eq, Comp.bind_val', hval_lca] at hr
       cases hlca : H.toForest.lca (H.leaf lk.x) (H.leaf lk.y) with
       | none =>
         rw [hlca] at hr; dsimp only at hr; obtain ⟨hm, hrest⟩ := ih.1 r hr
@@ -624,7 +629,7 @@ private theorem classifyLinks_spec {phys : Multigraph} {D : StateGraph phys}
           simp only [Comp.bind_val', Comp.emit_val, hIntF, Bool.false_eq_true, ↓reduceIte] at hr
           obtain ⟨hm, hrest⟩ := ih.1 r hr; exact ⟨List.mem_cons_of_mem _ hm, hrest⟩
     · intro C c1 c2 lk' hmem hInt hw hp1 hp2 hne ha1 ha2
-      unfold classifyLinks; simp only [Comp.bind_val', hval_lca]
+      unfold classifyLinks; simp only [H.linkBoundHeight_eq, Comp.bind_val', hval_lca]
       have hmem_tail : ∀ _ : ⟨C, c1, c2, lk'⟩ ∈ (classifyLinks H idx rest).val,
           ⟨C, c1, c2, lk'⟩ ∈
             (match H.toForest.lca (H.leaf lk.x) (H.leaf lk.y) with
@@ -719,7 +724,7 @@ private def bucketize {α : Type} (k : ℕ) (key : α → Fin k) (xs : List α) 
       Comp.emitN .arrayWrite 2 (Function.update bkts (key x) (x :: bkts (key x)))) b0 xs
 
 private theorem bucketize_cost_le {α : Type} (k : ℕ) (key : α → Fin k) (xs : List α) :
-    (bucketize k key xs).cost ≤ k + 2 * xs.length := by
+    (bucketize k key xs).cost ≤ k + 7 * xs.length + 1 := by
   unfold bucketize; simp only [Comp.bind_cost', Comp.emitN_cost, Comp.emitN_val]
   have h := Comp.foldlM_cost_le
     (fun (bkts : Fin k → List α) (x : α) =>
@@ -737,7 +742,7 @@ private theorem bucketize_mem {α : Type} (k : ℕ) (key : α → Fin k) (xs : L
     induction ls generalizing b with
     | nil => intro j x; simp [Comp.foldlM]
     | cons y rest ih =>
-      intro j x; simp only [Comp.foldlM, Comp.bind_val', Comp.emitN_val]; rw [ih]
+      intro j x; simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.emitN_val]; rw [ih]
       by_cases hyj : key y = j
       · rw [hyj, Function.update_self]; simp only [List.mem_cons]
         constructor
@@ -770,7 +775,7 @@ private theorem bucketize_sum_len {α : Type} (k : ℕ) (key : α → Fin k) (xs
     induction ls generalizing b with
     | nil => simp [Comp.foldlM]
     | cons y rest ih =>
-      simp only [Comp.foldlM, Comp.bind_val', Comp.emitN_val, List.length_cons]; rw [ih]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.emitN_val, List.length_cons]; rw [ih]
       have hupd : (∑ j : Fin k, (Function.update b (key y) (y :: b (key y)) j).length) =
           (∑ j : Fin k, (b j).length) + 1 := by
         rw [← Finset.add_sum_erase _ _ (Finset.mem_univ (key y)),
@@ -792,11 +797,11 @@ private theorem bucketize_nodup {α : Type} (k : ℕ) (key : α → Fin k) (xs :
         Comp.emitN .arrayWrite 2 (Function.update bkts (key y) (y :: bkts (key y)))) b ls).val j).Nodup := by
     intro b ls
     induction ls generalizing b with
-    | nil => intro _ hb _ j; exact hb j
+    | nil => intro _ hb _ j; simpa only [SSSP.Primitives.Fold.nil_val] using hb j
     | cons y rest ih =>
       intro hnd hb hdisj j
       obtain ⟨hy_not, hrest_nd⟩ := List.nodup_cons.mp hnd
-      simp only [Comp.foldlM, Comp.bind_val', Comp.emitN_val]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.emitN_val]
       apply ih _ hrest_nd
       · intro m
         by_cases hmy : m = key y
@@ -829,7 +834,7 @@ private theorem buildChildren_spec {phys : Multigraph} {D : StateGraph phys}
     let ch := (buildChildren H).val
     (∀ p c, c ∈ ch p ↔ H.parent c = some p) ∧
     (∀ p, (ch p).Nodup) ∧
-    (buildChildren H).cost ≤ 3 * H.K := by
+    (buildChildren H).cost ≤ 8 * H.K + 1 := by
   have hgen : ∀ (b : Fin H.K → List (Fin H.K)) (ls : List (Fin H.K)),
       ls.Nodup → (∀ p, (b p).Nodup) → (∀ p c, c ∈ b p → c ∉ ls) →
       let res := Comp.foldlM (fun bkts c =>
@@ -838,17 +843,17 @@ private theorem buildChildren_spec {phys : Multigraph} {D : StateGraph phys}
         | some p => Comp.emitN .arrayWrite 2 (Function.update bkts p (c :: bkts p))) b ls
       (∀ p c, c ∈ res.val p ↔ c ∈ b p ∨ (c ∈ ls ∧ H.parent c = some p)) ∧
       (∀ p, (res.val p).Nodup) ∧
-      res.cost ≤ 2 * ls.length := by
+      res.cost ≤ 7 * ls.length + 1 := by
     intro b ls
     induction ls generalizing b with
-    | nil => intro _ hb _; refine ⟨fun p c => by simp [Comp.foldlM], hb, by simp [Comp.foldlM]⟩
+    | nil => intro _ hb _; refine ⟨fun p c => by simp [Comp.foldlM], by simpa only [SSSP.Primitives.Fold.nil_val] using hb, by simp [Comp.foldlM]⟩
     | cons x rest ih =>
       intro hnd hb hdisj
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       cases hpx : H.parent x with
       | none =>
         have hrec := ih b hrest_nd hb (fun p c hc hcr => hdisj p c hc (List.mem_cons_of_mem _ hcr))
-        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', hpx, Comp.emit_val, Comp.emit_cost, List.length_cons]
+        simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', hpx, Comp.emit_val, Comp.emit_cost, List.length_cons]
         refine ⟨?_, hrec.2.1, by have := hrec.2.2; omega⟩
         intro p c; rw [hrec.1]
         simp only [List.mem_cons]
@@ -876,7 +881,7 @@ private theorem buildChildren_spec {phys : Multigraph} {D : StateGraph phys}
           · simp only [b', Function.update_of_ne hp] at hc
             exact hdisj p c hc (List.mem_cons_of_mem _ hcr)
         have hrec := ih b' hrest_nd hb' hdisj'
-        simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', hpx, Comp.emitN_val, Comp.emitN_cost, List.length_cons]
+        simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', hpx, Comp.emitN_val, Comp.emitN_cost, List.length_cons]
         refine ⟨?_, hrec.2.1, by have h := hrec.2.2; dsimp only [b'] at h; omega⟩
         intro p c; rw [hrec.1]
         simp only [List.mem_cons]
@@ -948,12 +953,12 @@ private theorem buildGroupLocalIdx_spec {k m : ℕ} (groups : Fin k → List (Fi
     (hdisj : ∀ p1 p2 c, p1 ≠ p2 → c ∈ groups p1 → c ∉ groups p2) :
     let idx := (buildGroupLocalIdx groups).val
     (∀ (p : Fin k) (j : ℕ) (hj : j < (groups p).length), idx (groups p)[j] = j) ∧
-    (buildGroupLocalIdx groups).cost = m + ∑ p : Fin k, (groups p).length := by
+    (buildGroupLocalIdx groups).cost = m + (∑ p : Fin k, (groups p).length) + 5*k + 1 := by
   have hgen : ∀ (a : Fin m → ℕ) (ps : List (Fin k)), ps.Nodup →
       let res := Comp.foldlM (fun arr u => buildLocalIdxGo arr 0 (groups u)) a ps
       (∀ p ∈ ps, ∀ (j : ℕ) (hj : j < (groups p).length), res.val (groups p)[j] = j) ∧
       (∀ p, p ∉ ps → ∀ c ∈ groups p, res.val c = a c) ∧
-      res.cost = (ps.map fun p => (groups p).length).sum := by
+      res.cost = (ps.map fun p => (groups p).length).sum + 5*ps.length + 1 := by
     intro a ps
     induction ps generalizing a with
     | nil => intro _; simp [Comp.foldlM]
@@ -962,7 +967,7 @@ private theorem buildGroupLocalIdx_spec {k m : ℕ} (groups : Fin k → List (Fi
       obtain ⟨hp0_not, hrest_nd⟩ := List.nodup_cons.mp hndp
       have hgo := buildLocalIdxGo_spec a 0 (groups p0) (hnd p0)
       have hrec := ih (buildLocalIdxGo a 0 (groups p0)).val hrest_nd
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons, List.length_cons]
       refine ⟨?_, ?_, by omega⟩
       · intro p hp j hj
         rcases List.mem_cons.mp hp with rfl | hpr
@@ -975,7 +980,8 @@ private theorem buildGroupLocalIdx_spec {k m : ℕ} (groups : Fin k → List (Fi
   have h := hgen (fun _ => 0) (List.finRange k) (List.nodup_finRange k)
   unfold buildGroupLocalIdx; simp only [Comp.bind_val', Comp.bind_cost', Comp.emitN_val, Comp.emitN_cost]
   refine ⟨fun p j hj => h.1 p (List.mem_finRange p) j hj, ?_⟩
-  rw [h.2.2, ← Fin.sum_univ_def]
+  rw [h.2.2, ← Fin.sum_univ_def,List.length_finRange]
+  omega
 
 /-- Build an undirected adjacency graph and edge-witness map on `Fin d` from indexed edge records. -/
 private def buildUndirGraph {α : Type} (d : ℕ) (end1 end2 : α → ℕ) (recs : List α) :
@@ -1005,7 +1011,7 @@ private theorem buildUndirGraph_spec {α : Type} (d : ℕ) (end1 end2 : α → �
         ((end1 r = u.val ∧ end2 r = v.val) ∨ (end2 r = u.val ∧ end1 r = v.val))) ∧
     (∀ r ∈ recs, ∀ (h1 : end1 r < d) (h2 : end2 r < d),
       ⟨end2 r, h2⟩ ∈ res.1 ⟨end1 r, h1⟩ ∧ ⟨end1 r, h1⟩ ∈ res.1 ⟨end2 r, h2⟩) ∧
-    (buildUndirGraph d end1 end2 recs).cost ≤ d + 6 * recs.length := by
+    (buildUndirGraph d end1 end2 recs).cost ≤ d + 11 * recs.length + 1 := by
   let step : ((Fin d → List (Fin d)) × (Fin d → Fin d → Option α)) → α →
       Comp ((Fin d → List (Fin d)) × (Fin d → Fin d → Option α)) := fun st r =>
     let i1 := end1 r; let i2 := end2 r
@@ -1034,12 +1040,13 @@ private theorem buildUndirGraph_spec {α : Type} (d : ℕ) (end1 end2 : α → �
     induction ls generalizing st with
     | nil =>
       intro hinv _
+      simp only [SSSP.Primitives.Fold.nil_val]
       refine ⟨by simp [Comp.foldlM], fun _ _ h => h, hinv, fun _ h => absurd h List.not_mem_nil⟩
     | cons r rest ih =>
       intro hinv hsub
       have hr_mem : r ∈ recs := hsub r (List.mem_cons_self ..)
       have hrest_sub : ∀ r' ∈ rest, r' ∈ recs := fun r' hr' => hsub r' (List.mem_cons_of_mem _ hr')
-      simp only [Comp.foldlM, Comp.bind_val', List.length_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', List.length_cons]
       by_cases h1 : end1 r < d
       · by_cases h2 : end2 r < d
         · set u : Fin d := ⟨end1 r, h1⟩
@@ -1134,11 +1141,11 @@ private theorem buildUndirGraph_spec {α : Type} (d : ℕ) (end1 end2 : α → �
         rcases List.mem_cons.mp hr' with rfl | hrr
         · exact absurd h1' h1
         · exact hrec.2.2.2 r' hrr h1' h2'
-  have hcost : (buildUndirGraph d end1 end2 recs).cost ≤ d + 6 * recs.length := by
+  have hcost : (buildUndirGraph d end1 end2 recs).cost ≤ d + 11 * recs.length + 1 := by
     unfold buildUndirGraph; simp only [Comp.bind_cost', Comp.emitN_cost, Comp.emitN_val]
     have hfold := Comp.foldlM_cost_le step 6 (fun st r => by dsimp only [step]; split_ifs <;> simp)
       ((fun _ => []), (fun _ _ => none)) recs
-    change d + (Comp.foldlM step ((fun _ => []), (fun _ _ => none)) recs).cost ≤ d + 6 * recs.length
+    change d + (Comp.foldlM step ((fun _ => []), (fun _ _ => none)) recs).cost ≤ d + 11 * recs.length + 1
     omega
   have h := hgen ((fun _ => []), (fun _ _ => none)) recs (fun _ _ h => absurd h List.not_mem_nil)
     (fun _ h => h)
@@ -1266,7 +1273,7 @@ private theorem selectNodeTreeLinks_spec {phys : Multigraph} {D : StateGraph phy
               (H.toForest.IsAncestor b (H.leaf lk.x) ∧ H.toForest.IsAncestor a (H.leaf lk.y)))
           c1 c2)) ∧
     (selectNodeTreeLinks H ch localIdx buckets C).cost ≤
-      12 * (ch C).length + 16 * (buckets C).length := by
+      16 * (ch C).length + 24 * (buckets C).length := by
   by_cases hInt : H.isInternal C = true
   · have hdeg2 : 2 ≤ (ch C).length := by
       have hc : (ch C).length = (Finset.univ.filter fun c : Fin H.K => H.parent c = some C).card := by
@@ -1654,12 +1661,12 @@ private theorem computeRootOf_spec {k : ℕ} (F : RootedForest k) (depthOrd : Li
     (hperm : depthOrd.Perm (List.finRange k))
     (hsort : depthOrd.Pairwise (fun a b => F.depth a ≤ F.depth b)) :
     (∀ u : Fin k, (computeRootOf F depthOrd).val u = F.rootOf u) ∧
-    (computeRootOf F depthOrd).cost ≤ 2 * k := by
+    (computeRootOf F depthOrd).cost ≤ 7 * k + 1 := by
   let step : (Fin k → Fin k) → Fin k → Comp (Fin k → Fin k) := fun arr u =>
     match F.parent u with
     | none => Comp.emit .arrayWrite (Function.update arr u u)
     | some p => Comp.emitN .arrayWrite 2 (Function.update arr u (arr p))
-  have hcost : (computeRootOf F depthOrd).cost ≤ 2 * k := by
+  have hcost : (computeRootOf F depthOrd).cost ≤ 7 * k + 1 := by
     unfold computeRootOf
     have h := Comp.foldlM_cost_le step 2 (fun arr u => by
       dsimp only [step]; cases F.parent u <;> simp) (fun u => u) depthOrd
@@ -1677,7 +1684,7 @@ private theorem computeRootOf_spec {k : ℕ} (F : RootedForest k) (depthOrd : Li
       intro arr hnd_x hsort_x hnot u
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd_x
       obtain ⟨hx_le, hrest_sort⟩ := List.pairwise_cons.mp hsort_x
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       apply ih _ hrest_nd hrest_sort
       intro v hv
       by_cases hvx : v = x
@@ -1764,7 +1771,7 @@ private def buildAllRootTrees {phys : Multigraph} {D : StateGraph phys}
 
 private theorem buildRootTree_cost_le {phys : Multigraph} {D : StateGraph phys}
     (leaves : List (Fin D.N)) (leafIdx : Fin D.N → ℕ) (links : List (PhysLink D)) :
-    (buildRootTree leaves leafIdx links).cost ≤ 14 * leaves.length + 16 * links.length := by
+    (buildRootTree leaves leafIdx links).cost ≤ 18 * leaves.length + 24 * links.length + 1 := by
   unfold buildRootTree; dsimp only
   split_ifs with hd
   · simp only [compBindWith_cost, Comp.emitN_cost]
@@ -2127,7 +2134,7 @@ private noncomputable def selectSpanningForest {phys : Multigraph} {D : StateGra
         induction xs generalizing st with
         | nil => simp [Comp.foldlM]
         | cons y rest ih =>
-          simp only [Comp.foldlM, Comp.bind_val', Comp.emitN_val]
+          simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.emitN_val]
           have hrec := ih (Function.update st.1 y (loc.1 y), Function.update st.2 y (loc.2.1 y))
           refine ⟨fun x hx => ?_, fun x hx => ?_⟩
           · rcases List.mem_cons.mp hx with rfl | hxr
@@ -2152,11 +2159,11 @@ private noncomputable def selectSpanningForest {phys : Multigraph} {D : StateGra
           (∀ R, R ∉ rs → ∀ x ∈ rootLeaves R, out.1 x = st.1 x ∧ out.2 x = st.2 x) := by
         intro rs
         induction rs with
-        | nil => intro st _; exact ⟨fun _ h => absurd h List.not_mem_nil, fun _ _ _ _ => ⟨rfl, rfl⟩⟩
+        | nil => intro st _; rw [SSSP.Primitives.Fold.nil_val]; exact ⟨fun _ h => absurd h List.not_mem_nil, fun _ _ _ _ => ⟨rfl, rfl⟩⟩
         | cons R0 rest ih =>
           intro st hnd_r
           obtain ⟨hR0_not, hrest_nd⟩ := List.nodup_cons.mp hnd_r
-          simp only [Comp.foldlM, Comp.bind_val']
+          simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
           set loc0 := (buildRootTree (rootLeaves R0) leafIdx (rootLinks R0)).val
           have hin := hgen_inner st loc0 (rootLeaves R0)
           have hrec := ih (Comp.foldlM (fun acc' x =>
@@ -2536,7 +2543,7 @@ private noncomputable def selectSpanningForest {phys : Multigraph} {D : StateGra
 
 private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph phys}
     (H : OrderedHierarchy D) (hex : H.IsExactAnc) (hK : 1 ≤ H.K) :
-    (selectSpanningForest H hex).cost ≤ 3500 * D.N + 100 * H.links.length := by
+    (selectSpanningForest H hex).cost ≤ 3600 * treeQueryOverhead * D.N + 100 * treeQueryOverhead * H.links.length := by
   have hK2N : H.K ≤ 2 * D.N := H.K_le_two_mul_N
   unfold selectSpanningForest
   simp only [compBindWith_cost, Comp.emitN_cost, Comp.pure_cost, add_zero]
@@ -2554,14 +2561,14 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
   set rootLinkPairs := (bucketize H.K Prod.fst allLinksWithRoot).val
   set rootLinks : Fin H.K → List (PhysLink D) := fun R => (rootLinkPairs R).map Prod.snd
   set roots := (List.finRange H.K).filter fun u => decide (H.parent u = none)
-  have c1 : (buildTreeQueries H.toForest).cost ≤ 1100 * (H.K + 1) := buildTreeQueries_cost_le H.toForest
+  have c1 : (buildTreeQueries H.toForest).cost ≤ 1100 * treeQueryOverhead * (H.K + 1) := buildTreeQueries_cost_le H.toForest
   have c2 : (sortByDepth H.toForest).cost ≤ 14 * H.K := (sortByDepth_spec H.toForest).2.2
-  have c3 : (computeRootOf H.toForest depthOrd).cost ≤ 2 * H.K :=
+  have c3 : (computeRootOf H.toForest depthOrd).cost ≤ 7 * H.K + 1 :=
     (computeRootOf_spec H.toForest depthOrd (sortByDepth_spec H.toForest).1 (sortByDepth_spec H.toForest).2.1).2
-  have c4 : (classifyLinks H idx H.links).cost ≤ 55 * H.links.length := classifyLinks_cost_le H idx H.links
+  have c4 : (classifyLinks H idx H.links).cost ≤ 55 * treeQueryOverhead * H.links.length := classifyLinks_cost_le H idx H.links
   have hrecs_len : recs.length ≤ H.links.length := classifyLinks_len_le H idx H.links
-  have c5 : (bucketize H.K (·.lca) recs).cost ≤ H.K + 2 * recs.length := bucketize_cost_le H.K _ recs
-  have c6 : (buildChildren H).cost ≤ 3 * H.K := (buildChildren_spec H).2.2
+  have c5 : (bucketize H.K (·.lca) recs).cost ≤ H.K + 7 * recs.length + 1 := bucketize_cost_le H.K _ recs
+  have c6 : (buildChildren H).cost ≤ 8 * H.K + 1 := (buildChildren_spec H).2.2
   have hch_m : ∀ p c, c ∈ ch p ↔ H.parent c = some p := (buildChildren_spec H).1
   have hch_n : ∀ p, (ch p).Nodup := (buildChildren_spec H).2.1
   have hch_disj : ∀ p1 p2 c, p1 ≠ p2 → c ∈ ch p1 → c ∉ ch p2 := fun p1 p2 c hne h1 h2 => by
@@ -2579,7 +2586,7 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
         = ((Finset.univ : Finset (Fin H.K)).biUnion _).card := (Finset.card_biUnion hpair).symm
       _ ≤ (Finset.univ : Finset (Fin H.K)).card := Finset.card_le_card (Finset.subset_univ _)
       _ = H.K := by simp
-  have c7 : (buildGroupLocalIdx ch).cost ≤ 2 * H.K := by
+  have c7 : (buildGroupLocalIdx ch).cost ≤ 7 * H.K + 1 := by
     have := (buildGroupLocalIdx_spec ch hch_n hch_disj).2; omega
   have hsum_bkts : (∑ C : Fin H.K, (buckets C).length) = recs.length := bucketize_sum_len H.K _ recs
   have hloc_s : ∀ (p : Fin H.K) (j : ℕ) (hj : j < (ch p).length), localIdx (ch p)[j] = j :=
@@ -2602,23 +2609,23 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
       ⟨C, c1, c2, lk⟩ ∈ buckets C := fun C c1 c2 lk hI hw hlm hp1 hp2 hne ha1 ha2 => by
     rw [bucketize_mem]; exact ⟨hcl.2 C c1 c2 lk hlm hI hw hp1 hp2 hne ha1 ha2, rfl⟩
   have c8 : (selectAllNodeTreeLinks H ch localIdx buckets (List.finRange H.K)).cost ≤
-      13 * H.K + 16 * recs.length := by
+      17 * H.K + 24 * recs.length := by
     rw [(selectAllNodeTreeLinks_spec H ch localIdx buckets (List.finRange H.K) (List.nodup_finRange H.K)).2]
     have hsum_eq : ((List.finRange H.K).map fun C => (selectNodeTreeLinks H ch localIdx buckets C).cost + 1).sum =
         ∑ C : Fin H.K, ((selectNodeTreeLinks H ch localIdx buckets C).cost + 1) := by
       rw [← Fin.sum_univ_def]
     rw [hsum_eq]
     calc ∑ C : Fin H.K, ((selectNodeTreeLinks H ch localIdx buckets C).cost + 1)
-        ≤ ∑ C : Fin H.K, (12 * (ch C).length + 16 * (buckets C).length + 1) := by
+        ≤ ∑ C : Fin H.K, (16 * (ch C).length + 24 * (buckets C).length + 1) := by
             apply Finset.sum_le_sum; intro C _
             have := (selectNodeTreeLinks_spec H ch hch_m hch_n localIdx hloc_s buckets hb_s hb_c C).2.2
             omega
-      _ = 12 * (∑ C : Fin H.K, (ch C).length) + 16 * (∑ C : Fin H.K, (buckets C).length) + H.K := by
+      _ = 16 * (∑ C : Fin H.K, (ch C).length) + 24 * (∑ C : Fin H.K, (buckets C).length) + H.K := by
             simp only [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_const, Finset.card_univ,
               Fintype.card_fin, smul_eq_mul, mul_one]
-      _ ≤ 13 * H.K + 16 * recs.length := by omega
+      _ ≤ 17 * H.K + 24 * recs.length := by omega
   have c9 : (bucketize H.K (fun x : Fin D.N => rootOfArr (H.leaf x)) (List.finRange D.N)).cost ≤
-      H.K + 2 * D.N := by
+      H.K + 7 * D.N + 1 := by
     have := bucketize_cost_le H.K (fun x : Fin D.N => rootOfArr (H.leaf x)) (List.finRange D.N)
     rw [List.length_finRange] at this; omega
   have hsum_rl : (∑ R : Fin H.K, (rootLeaves R).length) = D.N := by
@@ -2627,7 +2634,7 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
   have hrl_nd : ∀ R, (rootLeaves R).Nodup := bucketize_nodup _ _ _ (List.nodup_finRange D.N)
   have hrl_disj : ∀ R1 R2 x, R1 ≠ R2 → x ∈ rootLeaves R1 → x ∉ rootLeaves R2 := fun R1 R2 x hne h1 h2 => by
     rw [bucketize_mem] at h1 h2; exact hne (h1.2.symm.trans h2.2)
-  have c10 : (buildGroupLocalIdx rootLeaves).cost = 2 * D.N := by
+  have c10 : (buildGroupLocalIdx rootLeaves).cost = 2 * D.N + 5*H.K + 1 := by
     rw [(buildGroupLocalIdx_spec rootLeaves hrl_nd hrl_disj).2, hsum_rl]; omega
   have hall_len : allLinksWithRoot.length ≤ D.N := by
     have hflat : allLinksWithRoot.length = ∑ C : Fin H.K, (tLinks C).length := by
@@ -2658,13 +2665,13 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
       simp_rw [hcard, ← Finset.sum_filter]
       have hcc := H.card_counts.2.2.1; dsimp only at hcc; omega
     exact hsum_int
-  have c11 : (bucketize H.K Prod.fst allLinksWithRoot).cost ≤ H.K + 2 * allLinksWithRoot.length :=
+  have c11 : (bucketize H.K Prod.fst allLinksWithRoot).cost ≤ H.K + 7 * allLinksWithRoot.length + 1 :=
     bucketize_cost_le H.K Prod.fst allLinksWithRoot
   have hsum_rlp : (∑ R : Fin H.K, (rootLinks R).length) = allLinksWithRoot.length := by
     have h1 : ∀ R : Fin H.K, (rootLinks R).length = (rootLinkPairs R).length := fun R => by simp [rootLinks]
     simp_rw [h1]; exact bucketize_sum_len H.K Prod.fst allLinksWithRoot
   have c12 : (buildAllRootTrees H rootLeaves leafIdx rootLinks roots).cost ≤
-      16 * D.N + 16 * allLinksWithRoot.length := by
+      25 * D.N + 24 * allLinksWithRoot.length + 7*H.K + 1 := by
     have hgen : ∀ (rs : List (Fin H.K)) (st : (Fin D.N → Option (Fin D.N)) × (Fin D.N → ℝ)),
         (Comp.foldlM (fun acc R =>
           Comp.bind (buildRootTree (rootLeaves R) leafIdx (rootLinks R)) fun loc =>
@@ -2672,13 +2679,13 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
               Comp.emitN .arrayWrite 2
                 (Function.update acc'.1 x (loc.1 x), Function.update acc'.2 x (loc.2.1 x)))
               acc (rootLeaves R)) st rs).cost ≤
-        (rs.map fun R => 16 * (rootLeaves R).length + 16 * (rootLinks R).length).sum := by
+        (rs.map fun R => 25 * (rootLeaves R).length + 24 * (rootLinks R).length + 7).sum + 1 := by
       intro rs
       induction rs with
       | nil => intro st; simp [Comp.foldlM]
       | cons R rest ih =>
         intro st
-        simp only [Comp.foldlM, Comp.bind_cost', Comp.bind_val', List.map_cons, List.sum_cons]
+        simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_cost', Comp.bind_val', List.map_cons, List.sum_cons]
         have h1 := buildRootTree_cost_le (rootLeaves R) leafIdx (rootLinks R)
         have h2 := Comp.foldlM_cost_le (fun (acc' : (Fin D.N → Option (Fin D.N)) × (Fin D.N → ℝ)) x =>
           Comp.emitN .arrayWrite 2
@@ -2693,11 +2700,11 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
         omega
     have hle := hgen roots (fun _ => none, fun _ => 0)
     have hnd_r : roots.Nodup := (List.nodup_finRange H.K).filter _
-    have hsum_le : (roots.map fun R => 16 * (rootLeaves R).length + 16 * (rootLinks R).length).sum ≤
-        ∑ R : Fin H.K, (16 * (rootLeaves R).length + 16 * (rootLinks R).length) := by
+    have hsum_le : (roots.map fun R => 25 * (rootLeaves R).length + 24 * (rootLinks R).length + 7).sum ≤
+        ∑ R : Fin H.K, (25 * (rootLeaves R).length + 24 * (rootLinks R).length + 7) := by
       have h1 : ∀ (ls : List (Fin H.K)), ls.Nodup →
-          (ls.map fun R => 16 * (rootLeaves R).length + 16 * (rootLinks R).length).sum =
-          ∑ R ∈ ls.toFinset, (16 * (rootLeaves R).length + 16 * (rootLinks R).length) := by
+          (ls.map fun R => 25 * (rootLeaves R).length + 24 * (rootLinks R).length + 7).sum =
+          ∑ R ∈ ls.toFinset, (25 * (rootLeaves R).length + 24 * (rootLinks R).length + 7) := by
         intro ls hnd
         induction ls with
         | nil => simp
@@ -2707,11 +2714,24 @@ private theorem selectSpanningForest_cost_le {phys : Multigraph} {D : StateGraph
             Finset.sum_insert (List.mem_toFinset.not.mpr ha), iht htl]
       rw [h1 roots hnd_r]
       exact Finset.sum_le_univ_sum_of_nonneg fun _ => Nat.zero_le _
-    have hsum_tot : (∑ R : Fin H.K, (16 * (rootLeaves R).length + 16 * (rootLinks R).length)) =
-        16 * D.N + 16 * allLinksWithRoot.length := by
-      rw [Finset.sum_add_distrib, ← Finset.mul_sum, ← Finset.mul_sum, hsum_rl, hsum_rlp]
+    have hsum_tot : (∑ R : Fin H.K, (25 * (rootLeaves R).length + 24 * (rootLinks R).length + 7)) =
+        25 * D.N + 24 * allLinksWithRoot.length + 7*H.K := by
+      simp only [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_const, Finset.card_univ, Fintype.card_fin, smul_eq_mul,hsum_rl,hsum_rlp]
+      ring
     dsimp only [buildAllRootTrees]; omega
+  have hN : 1 ≤ D.N := by omega
+  have hκK : treeQueryOverhead * H.K ≤ 2 * (treeQueryOverhead * D.N) := by
+    calc treeQueryOverhead * H.K ≤ treeQueryOverhead * (2*D.N) := Nat.mul_le_mul_left _ hK2N
+         _ = 2*(treeQueryOverhead*D.N) := by ring
+  have hκN : treeQueryOverhead ≤ treeQueryOverhead * D.N := by
+    simpa only [Nat.mul_one] using Nat.mul_le_mul_left treeQueryOverhead hN
+  have hNscale : D.N ≤ treeQueryOverhead * D.N := by
+    simpa only [Nat.one_mul] using Nat.mul_le_mul_right D.N treeQueryOverhead_pos
+  have hLscale : H.links.length ≤ treeQueryOverhead * H.links.length := by
+    simpa only [Nat.one_mul] using Nat.mul_le_mul_right H.links.length treeQueryOverhead_pos
+  simp only [Nat.mul_add,Nat.mul_one,Nat.mul_assoc] at c1 c4 ⊢
   omega
+
 
 /-! ## Section 3: Mass `S`, Normalization Links, Power-of-Two Tables, and Crossings Bound -/
 
@@ -2753,7 +2773,7 @@ private theorem computeMasses_spec {phys : Multigraph} {D : StateGraph phys}
       H.height u + ((sf.treeLinks u).map (·.weight)).sum else 0) ∧
     (∀ u, res.2 u = ∑ v ∈ Finset.univ.filter (fun v : Fin H.K =>
       H.toForest.IsAncestor u v ∧ H.isInternal v = true), res.1 v) ∧
-    (computeMasses H sf.ch sf.treeLinks sf.depthOrd.reverse).cost ≤ 6 * H.K + D.N := by
+    (computeMasses H sf.ch sf.treeLinks sf.depthOrd.reverse).cost ≤ 11 * H.K + D.N + 1 := by
   let wLocSpec : Fin H.K → ℝ := fun u =>
     if H.isInternal u = true then H.height u + ((sf.treeLinks u).map (·.weight)).sum else 0
   let sSpec : Fin H.K → ℝ := fun u =>
@@ -2852,17 +2872,18 @@ private theorem computeMasses_spec {phys : Multigraph} {D : StateGraph phys}
       (∀ u, u ∉ ls → st.1 u = wLocSpec u ∧ st.2 u = sSpec u) →
       (∀ u, (Comp.foldlM step st ls).val.1 u = wLocSpec u ∧
             (Comp.foldlM step st ls).val.2 u = sSpec u) ∧
-      (Comp.foldlM step st ls).cost ≤ (ls.map fun u => (sf.treeLinks u).length + (sf.ch u).length + 4).sum := by
+      (Comp.foldlM step st ls).cost ≤ (ls.map fun u => (sf.treeLinks u).length + (sf.ch u).length + 9).sum + 1 := by
     intro ls
     induction ls with
     | nil =>
       intro st _ _ hnot
+      simp only [SSSP.Primitives.Fold.nil_val]
       exact ⟨fun u => hnot u (by simp), by simp [Comp.foldlM]⟩
     | cons x rest ih =>
       intro st hnd hsort hnot
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       obtain ⟨hx_ge, hrest_sort⟩ := List.pairwise_cons.mp hsort
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
       have hst_x : (step st x).val.1 x = wLocSpec x ∧ (step st x).val.2 x = sSpec x ∧
           (∀ v, v ≠ x → (step st x).val.1 v = st.1 v ∧ (step st x).val.2 v = st.2 v) ∧
           (step st x).cost ≤ (sf.treeLinks x).length + (sf.ch x).length + 4 := by
@@ -2910,8 +2931,8 @@ private theorem computeMasses_spec {phys : Multigraph} {D : StateGraph phys}
       ∑ v with H.toForest.IsAncestor u v ∧ H.isInternal v = true,
         (Comp.foldlM step (fun _ => 0, fun _ => 0) sf.depthOrd.reverse).val.1 v
     rw [(h.1 u).2]; exact Finset.sum_congr rfl fun v _ => (h.1 v).1.symm, ?_⟩
-  have hsum_eq : (sf.depthOrd.reverse.map fun u => (sf.treeLinks u).length + (sf.ch u).length + 4).sum =
-      ∑ u : Fin H.K, ((sf.treeLinks u).length + (sf.ch u).length + 4) := by
+  have hsum_eq : (sf.depthOrd.reverse.map fun u => (sf.treeLinks u).length + (sf.ch u).length + 9).sum =
+      ∑ u : Fin H.K, ((sf.treeLinks u).length + (sf.ch u).length + 9) := by
     rw [(hrev_perm.map _).sum_eq, ← Fin.sum_univ_def]
   have hcost_le := h.2
   rw [hsum_eq] at hcost_le
@@ -2938,8 +2959,8 @@ private theorem computeMasses_spec {phys : Multigraph} {D : StateGraph phys}
         simp [hF, sf.treeLinks_leaf u hF]
     simp_rw [h1, ← Finset.sum_filter]
     have hcc := H.card_counts.2.2.1; dsimp only at hcc; omega
-  have hsum_split : (∑ u : Fin H.K, ((sf.treeLinks u).length + (sf.ch u).length + 4)) =
-      (∑ u : Fin H.K, (sf.treeLinks u).length) + (∑ u : Fin H.K, (sf.ch u).length) + 4 * H.K := by
+  have hsum_split : (∑ u : Fin H.K, ((sf.treeLinks u).length + (sf.ch u).length + 9)) =
+      (∑ u : Fin H.K, (sf.treeLinks u).length) + (∑ u : Fin H.K, (sf.ch u).length) + 9 * H.K := by
     simp only [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin, smul_eq_mul]
     ring
   change (Comp.foldlM step (fun _ => 0, fun _ => 0) sf.depthOrd.reverse).cost ≤ _; omega
@@ -2963,7 +2984,7 @@ private theorem computeNormLinks_spec {phys : Multigraph} {D : StateGraph phys}
     (H : OrderedHierarchy D) (S : Fin H.K → ℝ) :
     (∀ u : Fin H.K, (computeNormLinks H S).val u = true ↔
       H.isInternal u = true ∧ ∃ p, H.parent u = some p ∧ H.height p ≤ 4 * S u) ∧
-    (computeNormLinks H S).cost ≤ 4 * H.K := by
+    (computeNormLinks H S).cost ≤ 9 * H.K + 1 := by
   let step : (Fin H.K → Bool) → Fin H.K → Comp (Fin H.K → Bool) := fun arr u =>
     if H.isInternal u then
       match H.parent u with
@@ -2974,7 +2995,7 @@ private theorem computeNormLinks_spec {phys : Multigraph} {D : StateGraph phys}
         Comp.bind (Comp.realLe (H.height p) s4) fun ok =>
           Comp.emit .arrayWrite (Function.update arr u ok)
     else Comp.emit .arrayWrite (Function.update arr u false)
-  have hcost : (computeNormLinks H S).cost ≤ 4 * H.K := by
+  have hcost : (computeNormLinks H S).cost ≤ 9 * H.K + 1 := by
     have h := Comp.foldlM_cost_le step 4 (fun arr u => by
       dsimp only [step]; split_ifs
       · cases H.parent u <;> simp
@@ -2987,11 +3008,11 @@ private theorem computeNormLinks_spec {phys : Multigraph} {D : StateGraph phys}
       (∀ u, u ∉ ls → (Comp.foldlM step arr ls).val u = arr u) := by
     intro ls
     induction ls with
-    | nil => intro arr _; exact ⟨fun _ h => absurd h List.not_mem_nil, fun _ _ => rfl⟩
+    | nil => intro arr _; simp [Comp.foldlM]
     | cons x rest ih =>
       intro arr hnd
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       have hrec := ih (step arr x).val hrest_nd
       refine ⟨fun u hu => ?_, fun u hu => ?_⟩
       · rcases List.mem_cons.mp hu with rfl | hur
@@ -3150,17 +3171,17 @@ private theorem descendTable_spec (tbl : List ℝ) (h0 : ℝ) (hh0 : 0 < h0)
 
 
 /-- Build the doubling table for a component root `r` with `0 < h0 ≤ hTop`. -/
-private noncomputable def buildDoublingTable (h0 hTop : ℝ) : Comp (List ℝ) :=
+private noncomputable def buildDoublingTableReference (h0 hTop : ℝ) : Comp (List ℝ) :=
   let fuel := Nat.ceil (hTop / h0) + 1
   buildDoublingTableAux hTop fuel h0 [h0]
 
-private theorem buildDoublingTable_spec {h0 hTop : ℝ} (hh0 : 0 < h0) (hle : h0 ≤ hTop) :
-    let tbl := (buildDoublingTable h0 hTop).val
+private theorem buildDoublingTableReference_spec {h0 hTop : ℝ} (hh0 : 0 < h0) (hle : h0 ≤ hTop) :
+    let tbl := (buildDoublingTableReference h0 hTop).val
     1 ≤ tbl.length ∧
     (∀ (j : ℕ) (hj : j < tbl.length), tbl[j] = (2 : ℝ) ^ j * h0) ∧
     (2 : ℝ) ^ (tbl.length - 1) * h0 ≤ hTop ∧
     hTop < (2 : ℝ) ^ tbl.length * h0 ∧
-    (buildDoublingTable h0 hTop).cost ≤ 3 * tbl.length := by
+    (buildDoublingTableReference h0 hTop).cost ≤ 3 * tbl.length := by
   have hbig : (2 : ℝ) ^ (0 + (Nat.ceil (hTop / h0) + 1) + 1) * h0 > hTop := by
     have hceil : hTop / h0 ≤ (Nat.ceil (hTop / h0) : ℝ) := Nat.le_ceil _
     have hpow : ((Nat.ceil (hTop / h0) : ℕ) : ℝ) < (2 : ℝ) ^ (0 + (Nat.ceil (hTop / h0) + 1) + 1) := by
@@ -3178,7 +3199,64 @@ private theorem buildDoublingTable_spec {h0 hTop : ℝ} (hh0 : 0 < h0) (hle : h0
       subst this; simp) hbig
   refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, ?_⟩
   have h1 := h.1; have hc := h.2.2.2.2
-  dsimp only [buildDoublingTable]; omega
+  dsimp only [buildDoublingTableReference]; omega
+
+private theorem doublingTableAux_eq_bounded (top : ℝ) :
+    ∀fuel cur acc,buildDoublingTableAux top fuel cur acc=doublingTableBounded top fuel cur acc :=by
+  intro fuel
+  induction fuel with
+  | zero =>intro cur acc;rfl
+  | succ fuel ih =>
+    intro cur acc
+    rw [buildDoublingTableAux,doublingTableBounded]
+    simp only [Comp.bind]
+    split_ifs <;> simp only [ih,List.append_assoc]
+
+/-- The positivity test supplies the erased termination certificate. -/
+private noncomputable def buildDoublingTable (h0 hTop : ℝ) : Comp (List ℝ) :=
+  let positive:=Comp.realLt 0 h0
+  let table:=if h:positive.val=true then runtimeDoublingTable h0 hTop (of_decide_eq_true h)
+    else Comp.pure [h0]
+  ⟨table.val,positive.trace++table.trace⟩
+
+private theorem buildDoublingTable_val_reference (h0 hTop : ℝ) (hh0 : 0<h0) :
+    (buildDoublingTable h0 hTop).val=(buildDoublingTableReference h0 hTop).val :=by
+  have ht : (Comp.realLt 0 h0).val=true :=decide_eq_true hh0
+  have he := (runtimeDoublingTable_eq_bounded h0 hTop hh0).trans
+    (doublingTableAux_eq_bounded hTop (Nat.ceil (hTop/h0)+1) h0 [h0]).symm
+  unfold buildDoublingTable
+  simp only [ht,dite_true]
+  change (runtimeDoublingTable h0 hTop hh0).val=_
+  rw [he]
+  rfl
+
+private theorem buildDoublingTable_cost_reference (h0 hTop : ℝ) (hh0 : 0<h0) :
+    (buildDoublingTable h0 hTop).cost=(buildDoublingTableReference h0 hTop).cost+1 :=by
+  have ht : (Comp.realLt 0 h0).val=true :=decide_eq_true hh0
+  have he := (runtimeDoublingTable_eq_bounded h0 hTop hh0).trans
+    (doublingTableAux_eq_bounded hTop (Nat.ceil (hTop/h0)+1) h0 [h0]).symm
+  unfold buildDoublingTable
+  simp only [ht,dite_true,Comp.cost,List.length_append]
+  change 1+(runtimeDoublingTable h0 hTop hh0).cost=_
+  rw [he]
+  change 1+(buildDoublingTableReference h0 hTop).trace.length=(buildDoublingTableReference h0 hTop).trace.length+1
+  omega
+
+private theorem buildDoublingTable_spec {h0 hTop : ℝ} (hh0 : 0<h0) (hle : h0≤hTop) :
+    let tbl :=(buildDoublingTable h0 hTop).val
+    1≤tbl.length ∧
+    (∀(j : ℕ)(hj : j<tbl.length),tbl[j]=(2:ℝ)^j*h0) ∧
+    (2:ℝ)^(tbl.length-1)*h0≤hTop ∧
+    hTop<(2:ℝ)^tbl.length*h0 ∧
+    (buildDoublingTable h0 hTop).cost≤3*tbl.length+1 :=by
+  have hold:=buildDoublingTableReference_spec hh0 hle
+  have hv:=buildDoublingTable_val_reference h0 hTop hh0
+  have hc:=buildDoublingTable_cost_reference h0 hTop hh0
+  dsimp only
+  rw [hv]
+  refine ⟨hold.1,hold.2.1,hold.2.2.1,hold.2.2.2.1,?_⟩
+  rw [hc]
+  exact Nat.add_le_add_right hold.2.2.2.2 1
 
 /-- Assign tables, indices, and units `nuOrig` across all nodes top-down along `depthOrd`. -/
 private noncomputable def assignUnits {phys : Multigraph} {D : StateGraph phys}
@@ -3219,14 +3297,14 @@ private theorem computeCompRoot_spec {phys : Multigraph} {D : StateGraph phys}
     (∀ u, H.isInternal u = true → H.isInternal (cr u) = true) ∧
     (∀ u v, H.toForest.IsAncestor u v → cr u = cr v →
       ∀ a, H.toForest.IsAncestor u a → H.toForest.IsAncestor a v → a ≠ u → isNorm a = true) ∧
-    (computeCompRoot H isNorm depthOrd).cost ≤ 2 * H.K := by
+    (computeCompRoot H isNorm depthOrd).cost ≤ 7 * H.K + 1 := by
   let step : (Fin H.K → Fin H.K) → Fin H.K → Comp (Fin H.K → Fin H.K) := fun arr u =>
     if isNorm u then
       match H.parent u with
       | none => Comp.emit .arrayWrite (Function.update arr u u)
       | some p => Comp.emitN .arrayWrite 2 (Function.update arr u (arr p))
     else Comp.emit .arrayWrite (Function.update arr u u)
-  have hcost : (computeCompRoot H isNorm depthOrd).cost ≤ 2 * H.K := by
+  have hcost : (computeCompRoot H isNorm depthOrd).cost ≤ 7 * H.K + 1 := by
     have h := Comp.foldlM_cost_le step 2 (fun arr u => by
       dsimp only [step]; split_ifs
       · cases H.parent u <;> simp
@@ -3260,7 +3338,7 @@ private theorem computeCompRoot_spec {phys : Multigraph} {D : StateGraph phys}
       intro arr hnd_x hsort_x hnot u
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd_x
       obtain ⟨hx_le, hrest_sort⟩ := List.pairwise_cons.mp hsort_x
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       apply ih _ hrest_nd hrest_sort
       intro v hv
       by_cases hvx : v = x
@@ -3369,7 +3447,7 @@ private theorem computeCompMinH_spec {phys : Multigraph} {D : StateGraph phys}
     (∀ u, H.isInternal u = true →
       (∃ m : Fin H.K, H.isInternal m = true ∧ H.toForest.IsAncestor u m ∧ cr m = cr u ∧ H.height m = cm u) ∧
       (∀ v : Fin H.K, H.isInternal v = true → H.toForest.IsAncestor u v → cr v = cr u → cm u ≤ H.height v)) ∧
-    (computeCompMinH H sf.ch isNorm sf.depthOrd.reverse).cost ≤ 4 * H.K := by
+    (computeCompMinH H sf.ch isNorm sf.depthOrd.reverse).cost ≤ 15 * H.K + 1 := by
   -- Specification: min height over {v | H.toForest.IsAncestor u v ∧ cr v = cr u}
   have hcomp_ne : ∀ u : Fin H.K, H.isInternal u = true →
       (Finset.univ.filter fun v : Fin H.K => H.toForest.IsAncestor u v ∧ cr v = cr u).Nonempty :=
@@ -3415,10 +3493,10 @@ private theorem computeCompMinH_spec {phys : Multigraph} {D : StateGraph phys}
         (out = init ∨ ∃ c ∈ cs, isNorm c = true ∧ out = cmSpec c) := by
     intro u hI cs
     induction cs with
-    | nil => intro init _; exact ⟨le_refl _, fun _ h => absurd h List.not_mem_nil, Or.inl rfl⟩
+    | nil => intro init _; simp [Comp.foldlM]
     | cons c rest ih =>
       intro init hcs
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       by_cases hnc : isNorm c = true
       · simp only [hnc, ↓reduceIte, Comp.realMin_val]
         have hrec := ih (min init (cmSpec c)) (fun c' hc' => hcs c' (List.mem_cons_of_mem _ hc'))
@@ -3458,21 +3536,21 @@ private theorem computeCompMinH_spec {phys : Multigraph} {D : StateGraph phys}
       ls.Nodup → ls.Pairwise (fun a b => H.depth b ≤ H.depth a) →
       (∀ u, u ∉ ls → H.isInternal u = true → arr u = cmSpec u) →
       (∀ u, H.isInternal u = true → (Comp.foldlM step arr ls).val u = cmSpec u) ∧
-      (Comp.foldlM step arr ls).cost ≤ (ls.map fun u => 2 * (sf.ch u).length + 1).sum := by
+      (Comp.foldlM step arr ls).cost ≤ (ls.map fun u => 8 * (sf.ch u).length + 7).sum + 1 := by
     intro ls
     induction ls with
-    | nil => intro arr _ _ h; exact ⟨fun u hu => h u (by simp) hu, by simp [Comp.foldlM]⟩
+    | nil => intro arr _ _ h; simp only [SSSP.Primitives.Fold.nil_val]; exact ⟨fun u hu => h u (by simp) hu, by simp [Comp.foldlM]⟩
     | cons x rest ih =>
       intro arr hnd hsort hnot
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       obtain ⟨hx_ge, hrest_sort⟩ := List.pairwise_cons.mp hsort
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
-      have hstep_cost : (step arr x).cost ≤ 2 * (sf.ch x).length + 1 := by
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      have hstep_cost : (step arr x).cost ≤ 8 * (sf.ch x).length + 2 := by
         dsimp only [step]
         split_ifs
         · simp only [Comp.bind_cost', Comp.emit_cost]
           have hfl := Comp.foldlM_cost_le (fun cur c =>
-            if isNorm c then Comp.realMin cur (arr c) else Comp.emit .branch cur) 2
+            if isNorm c then Comp.realMin cur (arr c) else Comp.emit .branch cur) 3
             (fun cur c => by split_ifs <;> simp [Comp.realMin_cost]) (H.height x) (sf.ch x)
           omega
         · simp
@@ -3493,24 +3571,21 @@ private theorem computeCompMinH_spec {phys : Multigraph} {D : StateGraph phys}
                   if isNorm c then Comp.realMin cur (arr c) else Comp.emit .branch cur) init cs =
                 Comp.foldlM (fun cur c =>
                   if isNorm c then Comp.realMin cur (cmSpec c) else Comp.emit .branch cur) init cs := by
-              intro cs
-              induction cs with
-              | nil => intro _ _; rfl
-              | cons c tl iht =>
-                intro init hcs
-                simp only [Comp.foldlM]
-                have hpc := hcs c (List.mem_cons_self ..)
-                have hdc := H.depth_child c x hpc
-                have hc_not : c ∉ x :: rest := by
-                  intro hm; rcases List.mem_cons.mp hm with rfl | hcr
-                  · omega
-                  · have := hx_ge c hcr; omega
-                by_cases hnc : isNorm c = true
-                · have hcI := (hisNorm_int c hnc).1
-                  simp only [hnc, ↓reduceIte, hnot c hc_not hcI]
-                  congr 1; funext a; exact iht a (fun c' hc' => hcs c' (List.mem_cons_of_mem _ hc'))
-                · simp only [hnc, ↓reduceIte]
-                  congr 1; funext a; exact iht a (fun c' hc' => hcs c' (List.mem_cons_of_mem _ hc'))
+              intro cs init hcs
+              apply foldlM_congr_on
+              intro c hc current
+              have hpc := hcs c hc
+              have hdc := H.depth_child c x hpc
+              have hc_not : c ∉ x :: rest := by
+                intro hm
+                rcases List.mem_cons.mp hm with rfl | hcr
+                · omega
+                · have := hx_ge c hcr
+                  omega
+              by_cases hnc : isNorm c = true
+              · have hcI := (hisNorm_int c hnc).1
+                simp only [hnc,ite_true,hnot c hc_not hcI]
+              · simp only [hnc,Bool.false_eq_true,ite_false]
             exact hcon (sf.ch x) (H.height x) (fun c hc => (sf.ch_mem x c).mp hc)
           rw [hch_eq]
           have hm := hfold_min x hI (sf.ch x) (H.height x) (fun c hc => (sf.ch_mem x c).mp hc)
@@ -3607,8 +3682,8 @@ private theorem computeCompMinH_spec {phys : Multigraph} {D : StateGraph phys}
       ∀ v, H.isInternal v = true → H.toForest.IsAncestor u v → cr v = cr u →
         (Comp.foldlM step (fun _ => 0) sf.depthOrd.reverse).val u ≤ H.height v
     rw [h.1 u hu]; exact hcmSpec_props u hu
-  · have hsum_eq : (sf.depthOrd.reverse.map fun u => 2 * (sf.ch u).length + 1).sum =
-        ∑ u : Fin H.K, (2 * (sf.ch u).length + 1) := by
+  · have hsum_eq : (sf.depthOrd.reverse.map fun u => 8 * (sf.ch u).length + 7).sum =
+        ∑ u : Fin H.K, (8 * (sf.ch u).length + 7) := by
       rw [(hrev_perm.map _).sum_eq, ← Fin.sum_univ_def]
     have hcost_le := h.2; rw [hsum_eq] at hcost_le
     have hsum_ch : (∑ u : Fin H.K, (sf.ch u).length) ≤ H.K := by
@@ -3624,10 +3699,11 @@ private theorem computeCompMinH_spec {phys : Multigraph} {D : StateGraph phys}
           = ((Finset.univ : Finset (Fin H.K)).biUnion _).card := (Finset.card_biUnion hpair).symm
         _ ≤ (Finset.univ : Finset (Fin H.K)).card := Finset.card_le_card (Finset.subset_univ _)
         _ = H.K := by simp
-    have hsplit : (∑ u : Fin H.K, (2 * (sf.ch u).length + 1)) =
-        2 * (∑ u : Fin H.K, (sf.ch u).length) + H.K := by
+    have hsplit : (∑ u : Fin H.K, (8 * (sf.ch u).length + 7)) =
+        8 * (∑ u : Fin H.K, (sf.ch u).length) + 7*H.K := by
       rw [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_const, Finset.card_univ,
-        Fintype.card_fin, smul_eq_mul, mul_one]
+        Fintype.card_fin, smul_eq_mul]
+      ring
     change (Comp.foldlM step (fun _ => 0) sf.depthOrd.reverse).cost ≤ _; omega
 
 /-- Core Lemma 4.3 Mass-Charging Bound: total table crossings across all normalization links
@@ -4126,7 +4202,7 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
       tblIdx r ≤ ∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true ∧ cr u = r),
         match H.parent u with | none => 0 | some p => tblIdx p - tblIdx u) ∧
     (assignUnits H isNorm cr cm sf.depthOrd).cost ≤
-      6 * H.K + 5 * ∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true),
+      12 * H.K + 1 + 5 * ∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true),
         match H.parent u with | none => 0 | some p => tblIdx p - tblIdx u := by
   have hcm_pos : ∀ r, H.isInternal r = true → 0 < cm r := fun r hr => by
     obtain ⟨m, hmI, _, _, hhm⟩ := hcm_ex r hr; rw [← hhm]; exact H.height_pos m hmI
@@ -4176,12 +4252,13 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
           if H.isInternal u = true then
             if isNorm u = true then
               match H.parent u with | none => 1 | some p => 2 * (out.2.1 p - out.2.1 u) + 3
-            else 3 * (out.2.1 u + 1) + 3
-          else 1).sum := by
+            else 3 * (out.2.1 u + 1) + 4
+          else 1).sum + 5*ls.length + 1 := by
     intro ls
     induction ls with
     | nil =>
       intro st _ _ _ hinv
+      rw [SSSP.Primitives.Fold.nil_val]
       exact ⟨hinv, fun _ _ => rfl, fun _ _ => ⟨rfl, rfl⟩, by simp [Comp.foldlM]⟩
     | cons x rest ih =>
       intro st hnd_x hsort_x hdep_x hinv
@@ -4195,7 +4272,7 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
             rcases List.mem_cons.mp hm with rfl | hwr
             · exact hwx rfl
             · exact hw hwr)
-      simp only [Comp.foldlM, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', Comp.bind_cost', List.map_cons, List.sum_cons,List.length_cons]
       have hst' : Inv rest (step st x).val ∧
           (∀ r, r ≠ x → (step st x).val.1 r = st.1 r) ∧
           (∀ u, u ≠ x → (step st x).val.2.1 u = st.2.1 u ∧ (step st x).val.2.2 u = st.2.2 u) ∧
@@ -4203,7 +4280,7 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
             if H.isInternal x = true then
               if isNorm x = true then
                 match H.parent x with | none => 1 | some p => 2 * ((step st x).val.2.1 p - (step st x).val.2.1 x) + 3
-              else 3 * ((step st x).val.2.1 x + 1) + 3
+              else 3 * ((step st x).val.2.1 x + 1) + 4
             else 1 := by
         dsimp only [step]
         by_cases hI : H.isInternal x = true
@@ -4365,7 +4442,7 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
                 | none => 1
                 | some p => 2 * ((Comp.foldlM step (step st x).val rest).val.2.1 p -
                     (Comp.foldlM step (step st x).val rest).val.2.1 x) + 3
-              else 3 * ((Comp.foldlM step (step st x).val rest).val.2.1 x + 1) + 3
+              else 3 * ((Comp.foldlM step (step st x).val rest).val.2.1 x + 1) + 4
             else 1 := by
           refine hst'.2.2.2.trans (le_of_eq ?_)
           split_ifs with hI hN
@@ -4482,12 +4559,12 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
   have hsum_eq : (sf.depthOrd.map fun u =>
       if H.isInternal u = true then
         if isNorm u = true then match H.parent u with | none => 1 | some p => 2 * (out.2.1 p - out.2.1 u) + 3
-        else 3 * (out.2.1 u + 1) + 3
+        else 3 * (out.2.1 u + 1) + 4
       else 1).sum =
       ∑ u : Fin H.K,
         if H.isInternal u = true then
           if isNorm u = true then match H.parent u with | none => 1 | some p => 2 * (out.2.1 p - out.2.1 u) + 3
-          else 3 * (out.2.1 u + 1) + 3
+          else 3 * (out.2.1 u + 1) + 4
         else 1 := by
     rw [(sf.depthOrd_perm.map _).sum_eq, ← Fin.sum_univ_def]
   rw [hsum_eq] at hcost
@@ -4495,9 +4572,9 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
   have hterm_le : ∀ u : Fin H.K,
       (if H.isInternal u = true then
         if isNorm u = true then match H.parent u with | none => 1 | some p => 2 * (out.2.1 p - out.2.1 u) + 3
-        else 3 * (out.2.1 u + 1) + 3
+        else 3 * (out.2.1 u + 1) + 4
       else 1) ≤
-      6 + (if isNorm u = true then 2 * (match H.parent u with | none => 0 | some p => out.2.1 p - out.2.1 u) else 0) +
+      7 + (if isNorm u = true then 2 * (match H.parent u with | none => 0 | some p => out.2.1 p - out.2.1 u) else 0) +
           (if H.isInternal u = true ∧ isNorm u = false then 3 * out.2.1 u else 0) := by
     intro u
     by_cases hI : H.isInternal u = true
@@ -4533,6 +4610,8 @@ private theorem assignUnits_spec {phys : Multigraph} {D : StateGraph phys}
     smul_eq_mul, ← Finset.sum_filter, ← Finset.mul_sum] at htot
   have : (assignUnits H isNorm cr cm sf.depthOrd).cost =
       (Comp.foldlM step (fun _ => [], fun _ => 0, fun _ => 0) sf.depthOrd).cost := rfl
+  have lengthEq : sf.depthOrd.length=H.K := by
+    rw [sf.depthOrd_perm.length_eq,List.length_finRange]
   omega
 
 /-! ## Section 4: Equal-Unit Contraction and `NormalizedHierarchy` (Lemma 4.3) -/
@@ -4673,7 +4752,7 @@ private theorem buildRootQuotDigraph_spec {phys : Multigraph} (D : StateGraph ph
     (∑ u : Fin numRoots, (adj u).length) ≤ D.M ∧
     (∀ u v : Fin numRoots, v ∈ adj u ↔
       ∃ e : Fin D.M, rootIdx (D.src e) = u.val ∧ rootIdx (D.dst e) = v.val ∧ u ≠ v) ∧
-    (buildRootQuotDigraph D numRoots rootIdx).cost ≤ numRoots + 2 * D.M := by
+    (buildRootQuotDigraph D numRoots rootIdx).cost ≤ numRoots + 7 * D.M + 1 := by
   let step : (Fin numRoots → List (Fin numRoots)) → Fin D.M →
       Comp (Fin numRoots → List (Fin numRoots)) := fun adj e =>
     let i1 := rootIdx (D.src e); let i2 := rootIdx (D.dst e)
@@ -4684,7 +4763,7 @@ private theorem buildRootQuotDigraph_spec {phys : Multigraph} (D : StateGraph ph
         else Comp.emit .wordCmp adj
       else Comp.emit .branch adj
     else Comp.emit .branch adj
-  have hcost : (buildRootQuotDigraph D numRoots rootIdx).cost ≤ numRoots + 2 * D.M := by
+  have hcost : (buildRootQuotDigraph D numRoots rootIdx).cost ≤ numRoots + 7 * D.M + 1 := by
     unfold buildRootQuotDigraph; simp only [Comp.bind_cost', Comp.emitN_cost, Comp.emitN_val]
     have h := Comp.foldlM_cost_le step 2 (fun adj e => by dsimp only [step]; split_ifs <;> simp)
       (fun _ => []) (List.finRange D.M)
@@ -4699,7 +4778,7 @@ private theorem buildRootQuotDigraph_spec {phys : Multigraph} (D : StateGraph ph
     induction es generalizing adj with
     | nil => simp [Comp.foldlM]
     | cons e rest ih =>
-      simp only [Comp.foldlM, Comp.bind_val', List.length_cons]
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val', List.length_cons]
       have hrec := ih (step adj e).val
       have hst : (∑ u : Fin numRoots, ((step adj e).val u).length) ≤
           (∑ u : Fin numRoots, (adj u).length) + 1 ∧
@@ -4862,11 +4941,11 @@ private theorem computeEqTop_spec {phys : Multigraph} {D : StateGraph phys}
       (∀ u, u ∉ ls → (Comp.foldlM stepEq st ls).val.1 u = st.1 u) := by
     intro ls
     induction ls with
-    | nil => intro st _; exact ⟨fun _ h => absurd h List.not_mem_nil, fun _ _ => rfl⟩
+    | nil => intro st _; simp [Comp.foldlM]
     | cons x rest ih =>
       intro st hnd
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       have hrec := ih (stepEq st x).val hrest_nd
       refine ⟨fun u hu => ?_, fun u hu => ?_⟩
       · rcases List.mem_cons.mp hu with rfl | hur
@@ -4936,12 +5015,12 @@ private theorem computeEqTop_spec {phys : Multigraph} {D : StateGraph phys}
       ∀ u, (Comp.foldlM stepEq st ls).val.2 u = etSpec u := by
     intro ls
     induction ls with
-    | nil => intro st _ _ h u; exact h u (by simp)
+    | nil => intro st _ _ h u; simpa only [SSSP.Primitives.Fold.nil_val] using h u (by simp)
     | cons x rest ih =>
       intro st hnd hsort' hnot u
       obtain ⟨hx_not, hrest_nd⟩ := List.nodup_cons.mp hnd
       obtain ⟨hx_le, hrest_sort⟩ := List.pairwise_cons.mp hsort'
-      simp only [Comp.foldlM, Comp.bind_val']
+      simp only [Comp.foldlM, Comp.emit_bindProduced_val, Comp.emit_bindProduced_cost, Comp.emit_val, Comp.emit_cost, Comp.bind_val']
       apply ih _ hrest_nd hrest_sort
       intro v hv
       by_cases hvx : v = x
@@ -5034,40 +5113,91 @@ private theorem computeEqTop_spec {phys : Multigraph} {D : StateGraph phys}
     have hPI := H.isInternal_of_parent hp
     exact ⟨hI, hN, hidx, by rw [hnu_eq u hI, hnu_eq p hPI, hidx, hcr_t u p hN hp]⟩
 
+/-- The surviving nodes retain their original leaves, ancestry, roots, and
+upper bounds on units. This certificate is erased from execution. -/
+structure NormalizationEmbedding {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (NH : NormalizedHierarchy D) where
+  oldNode : Fin NH.K → Fin H.K
+  leaf_eq : ∀ x, oldNode (NH.leaf x) = H.leaf x
+  ancestor_iff : ∀ a v, NH.forest.IsAncestor a v ↔
+    H.toForest.IsAncestor (oldNode a) (oldNode v)
+  internal_eq : ∀ v, NH.isInternal v = H.isInternal (oldNode v)
+  nu_le_height : ∀ v, NH.isInternal v = true → NH.nu v ≤ H.height (oldNode v)
+  root_survives : ∀ r, H.parent r = none →
+    ∃ v, oldNode v = r ∧ NH.forest.parent v = none
+
 set_option maxHeartbeats 800000 in
 /-- Pure assembly of the normalized hierarchy from the traced sub-computations
 (factored out of `normalizeHierarchy` so cost proofs unfold only the short `Comp` chain). -/
-private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : StateGraph phys}
-    (H : OrderedHierarchy D) (hex : H.IsExactAnc) (_hK0 : H.K ≠ 0) : NormalizedHierarchy D :=
-  let sf := (selectSpanningForest H hex).val
-  have hsf : sf = (selectSpanningForest H hex).val := rfl
-  let revDepthOrd := (reverseComp sf.depthOrd).val
-  have hrev : revDepthOrd = (reverseComp sf.depthOrd).val := rfl
-  let wS := (computeMasses H sf.ch sf.treeLinks revDepthOrd).val
-  have hwS : wS = (computeMasses H sf.ch sf.treeLinks revDepthOrd).val := rfl
+private structure NormalizationStages {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) where
+  sf : SelectedForestData H
+  hsf : sf=(selectSpanningForest H hex).val
+  revDepthOrd : List (Fin H.K)
+  hrev : revDepthOrd=(reverseComp sf.depthOrd).val
+  wS : (Fin H.K→ℝ) × (Fin H.K→ℝ)
+  hwS : wS=(computeMasses H sf.ch sf.treeLinks revDepthOrd).val
+  isNorm : Fin H.K→Bool
+  hisNorm : isNorm=(computeNormLinks H wS.2).val
+  cr : Fin H.K→Fin H.K
+  hcr : cr=(computeCompRoot H isNorm sf.depthOrd).val
+  cm : Fin H.K→ℝ
+  hcm : cm=(computeCompMinH H sf.ch isNorm revDepthOrd).val
+  utn : (Fin H.K→List ℝ) × (Fin H.K→ℕ) × (Fin H.K→ℝ)
+  hutn : utn=(assignUnits H isNorm cr cm sf.depthOrd).val
+  eqData : (Fin H.K→Bool) × (Fin H.K→Fin H.K)
+  heqData : eqData=(computeEqTop H isNorm utn.2.1 sf.depthOrd).val
+  survList : List (Fin H.K)
+  hsurvList : survList=(List.finRange H.K).filter (fun u=>eqData.1 u)
+  survivingArray : Array (Fin H.K)
+  hsurvivingArray : survivingArray=(copyWordListToArray survList #[]).val
+  oldToNewNat : Fin H.K→ℕ
+  hon : oldToNewNat=(buildLocalIdxGo (fun _ : Fin H.K=>0) 0 survList).val
+  rootsOld : List (Fin H.K)
+  hrootsOld : rootsOld=(List.finRange H.K).filter (fun u=>decide (H.parent u=none))
+  rootsArray : Array (Fin H.K)
+  hrootsArray : rootsArray=(copyWordListToArray rootsOld #[]).val
+  rootToIdx : Fin H.K→ℕ
+  hri : rootToIdx=(buildLocalIdxGo (fun _ : Fin H.K=>0) 0 rootsOld).val
+  rqAdj : Fin rootsOld.length→List (Fin rootsOld.length)
+  hrq : rqAdj=(buildRootQuotDigraph D rootsOld.length (fun x=>rootToIdx (sf.rootOfArr (H.leaf x)))).val
+  rqBound : (∑x : Fin rootsOld.length,(rqAdj x).length)≤D.M
+  topology : Option (List (Fin rootsOld.length))
+  htopology : topology=(topoSort ⟨rootsOld.length,D.M,rqAdj,rqBound⟩).val
+
+private noncomputable def assembleNormalizedHierarchyWithEmbeddingFromStages {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) (_hK0 : H.K ≠ 0) (st : NormalizationStages H hex) : {NH : NormalizedHierarchy D // Nonempty (NormalizationEmbedding H NH)} :=
+  let sf := st.sf
+  have hsf : sf = (selectSpanningForest H hex).val := st.hsf
+  let revDepthOrd := st.revDepthOrd
+  have hrev : revDepthOrd = (reverseComp sf.depthOrd).val := st.hrev
+  let wS := st.wS
+  have hwS : wS = (computeMasses H sf.ch sf.treeLinks revDepthOrd).val := st.hwS
   let wLoc := wS.1; let Sorig := wS.2
-  let isNorm := (computeNormLinks H Sorig).val
-  have hisNorm : isNorm = (computeNormLinks H Sorig).val := rfl
-  let cr := (computeCompRoot H isNorm sf.depthOrd).val
-  have hcr : cr = (computeCompRoot H isNorm sf.depthOrd).val := rfl
-  let cm := (computeCompMinH H sf.ch isNorm revDepthOrd).val
-  have hcm : cm = (computeCompMinH H sf.ch isNorm revDepthOrd).val := rfl
-  let utn := (assignUnits H isNorm cr cm sf.depthOrd).val
-  have hutn : utn = (assignUnits H isNorm cr cm sf.depthOrd).val := rfl
+  let isNorm := st.isNorm
+  have hisNorm : isNorm = (computeNormLinks H Sorig).val := st.hisNorm
+  let cr := st.cr
+  have hcr : cr = (computeCompRoot H isNorm sf.depthOrd).val := st.hcr
+  let cm := st.cm
+  have hcm : cm = (computeCompMinH H sf.ch isNorm revDepthOrd).val := st.hcm
+  let utn := st.utn
+  have hutn : utn = (assignUnits H isNorm cr cm sf.depthOrd).val := st.hutn
   let tblIdx := utn.2.1; let nuOrig := utn.2.2
-  let eqData := (computeEqTop H isNorm tblIdx sf.depthOrd).val
-  have heqData : eqData = (computeEqTop H isNorm tblIdx sf.depthOrd).val := rfl
+  let eqData := st.eqData
+  have heqData : eqData = (computeEqTop H isNorm tblIdx sf.depthOrd).val := st.heqData
   let isSurv := eqData.1; let eqTop := eqData.2
-  let survList : List (Fin H.K) := (List.finRange H.K).filter fun u => isSurv u
+  let survList : List (Fin H.K) := st.survList
+  have hsurvList : survList=(List.finRange H.K).filter (fun u=>isSurv u) :=st.hsurvList
   let K' := survList.length
-  let oldToNewNat := (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 survList).val
-  have hon : oldToNewNat = (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 survList).val := rfl
-  let rootsOld : List (Fin H.K) := (List.finRange H.K).filter fun u => decide (H.parent u = none)
+  let oldToNewNat := st.oldToNewNat
+  have hon : oldToNewNat = (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 survList).val := st.hon
+  let rootsOld : List (Fin H.K) := st.rootsOld
+  have hrootsOld : rootsOld=(List.finRange H.K).filter (fun u=>decide (H.parent u=none)) :=st.hrootsOld
   let numRoots := rootsOld.length
-  let rootToIdx := (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 rootsOld).val
-  have hri : rootToIdx = (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 rootsOld).val := rfl
-  let rqAdj := (buildRootQuotDigraph D numRoots (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).val
-  have hrq : rqAdj = (buildRootQuotDigraph D numRoots (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).val := rfl
+  let rootToIdx := st.rootToIdx
+  have hri : rootToIdx = (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 rootsOld).val := st.hri
+  let rqAdj := st.rqAdj
+  have hrq : rqAdj = (buildRootQuotDigraph D numRoots (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).val := st.hrq
   by
       -- Verify all invariants cleanly and run `topoSortDAG` on roots!
       have hrev_eq : revDepthOrd = sf.depthOrd.reverse := by rw [hrev]; rfl
@@ -5106,7 +5236,7 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
       have htbl_mono : ∀ u p, isNorm u = true → H.parent u = some p → tblIdx u ≤ tblIdx p := by
         intro u p hn hp; dsimp only [tblIdx]; rw [hutn]; exact hutn_s.2.1 u p hn hp
       -- Root quotient DAG proof
-      have hrootsOld_nd : rootsOld.Nodup := (List.nodup_finRange H.K).filter _
+      have hrootsOld_nd : rootsOld.Nodup := by rw [hrootsOld];exact (List.nodup_finRange H.K).filter _
       have hri_s := buildLocalIdxGo_spec (fun _ : Fin H.K => 0) 0 rootsOld hrootsOld_nd
       have hrq_s := buildRootQuotDigraph_spec D numRoots (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))
       let rootG : Digraph :=
@@ -5126,9 +5256,9 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
           have hr2_eq : sf.rootOfArr (H.leaf (D.dst e)) = H.rootOf (H.leaf (D.dst e)) :=
             (sf.rootOfArr_eq _).trans (H.rootOf_eq_forest hex _).symm
           have hmem1 : H.rootOf (H.leaf (D.src e)) ∈ rootsOld := by
-            simp [rootsOld, List.mem_finRange, H.rootOf_isRoot]
+            simp [hrootsOld, List.mem_finRange, H.rootOf_isRoot]
           have hmem2 : H.rootOf (H.leaf (D.dst e)) ∈ rootsOld := by
-            simp [rootsOld, List.mem_finRange, H.rootOf_isRoot]
+            simp [hrootsOld, List.mem_finRange, H.rootOf_isRoot]
           obtain ⟨j1, hj1, hjeq1⟩ := List.mem_iff_getElem.mp hmem1
           obtain ⟨j2, hj2, hjeq2⟩ := List.mem_iff_getElem.mp hmem2
           have hidx1 : rootToIdx (H.rootOf (H.leaf (D.src e))) = j1 := by
@@ -5148,8 +5278,11 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
             rw [← hidx1, ← hidx2, heq]
           omega
         exact dag_of_rank_lt rootG (fun a => H.rootRank (rootsOld[a.val]'a.isLt)) hstep_rank
-      let rTopoIdx := (topoSortDAG rootG hrootG_dag).val
-      have hrTopoIdx : rTopoIdx = (topoSortDAG rootG hrootG_dag).val := rfl
+      let rTopoIdx := st.topology.getD (List.finRange numRoots)
+      have hrTopoIdx : rTopoIdx = (topoSortDAG rootG hrootG_dag).val := by
+        change st.topology.getD _ = _
+        rw [st.htopology]
+        rfl
       -- Now assemble all properties of equal-unit contraction!
       exact (by
         have heq_all := computeEqTop_spec H isNorm cr hcr_t cm tblIdx nuOrig
@@ -5168,31 +5301,42 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
               H.isInternal u = true ∧ isNorm u = true ∧ tblIdx u = tblIdx p ∧ nuOrig u = nuOrig p) := by
           dsimp only [isSurv, eqTop]; rw [heqData]; exact heq_all.2
         -- Bijection between surviving old nodes (`isSurv u = true`) and `Fin K'`
-        have hsurv_nd : survList.Nodup := (List.nodup_finRange H.K).filter _
+        have hsurv_nd : survList.Nodup := by rw [hsurvList];exact (List.nodup_finRange H.K).filter _
         have hon_s := buildLocalIdxGo_spec (fun _ : Fin H.K => 0) 0 survList hsurv_nd
         have hK'_le : K' ≤ 2 * D.N := by
           calc K' = survList.length := rfl
-            _ ≤ (List.finRange H.K).length := List.length_filter_le _ _
+            _ ≤ (List.finRange H.K).length := by rw [hsurvList];exact List.length_filter_le _ _
             _ = H.K := List.length_finRange
             _ ≤ 2 * D.N := H.K_le_two_mul_N
-        let newToOld : Fin K' → Fin H.K := fun v => survList[v.val]'v.isLt
+        have hsurvivingList : st.survivingArray.toList=survList := by
+          rw [st.hsurvivingArray,copyWordListToArray_val];rfl
+        have hsurvivingSize : st.survivingArray.size=survList.length := by
+          simpa only [Array.length_toList] using congrArg List.length hsurvivingList
+        let newToOld : Fin K' → Fin H.K := fun v =>
+          st.survivingArray[v.val]'(by rw [hsurvivingSize];exact v.isLt)
+        have hnewToOld_list (v : Fin K') : newToOld v=survList[v.val]'v.isLt := by
+          have h := congrArg (fun l : List (Fin H.K)=>l[v.val]?) hsurvivingList
+          simpa only [Array.getElem?_toList,Array.getElem?_eq_getElem (by rw [hsurvivingSize];exact v.isLt),
+            List.getElem?_eq_getElem v.isLt,Option.some.injEq] using h
         have hnewToOld_surv : ∀ v : Fin K', isSurv (newToOld v) = true := fun v => by
-          have hm := List.getElem_mem v.isLt
-          dsimp only [survList] at hm; rw [List.mem_filter] at hm; exact hm.2
+          have hm : newToOld v ∈ survList := by rw [hnewToOld_list];exact List.getElem_mem v.isLt
+          have hm := (congrArg (fun l => newToOld v ∈ l) hsurvList).mp hm
+          exact (List.mem_filter.mp hm).2
         have hnewToOld_inj : Function.Injective newToOld := fun v1 v2 heq => by
+          rw [hnewToOld_list,hnewToOld_list] at heq
           ext; exact (List.Nodup.getElem_inj_iff hsurv_nd).mp heq
         have hold_lt : ∀ u : Fin H.K, isSurv u = true → oldToNewNat u < K' := fun u hu => by
-          have hm : u ∈ survList := by simp [survList, List.mem_finRange, hu]
+          have hm : u ∈ survList := by simp [hsurvList, List.mem_finRange, hu]
           obtain ⟨j, hj, hjeq⟩ := List.mem_iff_getElem.mp hm
           have h1 : oldToNewNat u = j := by rw [← hjeq, hon]; simpa using hon_s.1 j hj
           rw [h1]; exact hj
         let oldToNew : (u : Fin H.K) → isSurv u = true → Fin K' := fun u hu =>
           ⟨oldToNewNat u, hold_lt u hu⟩
         have hnew_old : ∀ u (hu : isSurv u = true), newToOld (oldToNew u hu) = u := fun u hu => by
-          have hm : u ∈ survList := by simp [survList, List.mem_finRange, hu]
+          have hm : u ∈ survList := by simp [hsurvList, List.mem_finRange, hu]
           obtain ⟨j, hj, hjeq⟩ := List.mem_iff_getElem.mp hm
           have h1 : oldToNewNat u = j := by rw [← hjeq, hon]; simpa using hon_s.1 j hj
-          dsimp only [newToOld, oldToNew]; simp only [h1]; exact hjeq
+          rw [hnewToOld_list];dsimp only [oldToNew]; simp only [h1]; exact hjeq
         have hold_new : ∀ v : Fin K', oldToNew (newToOld v) (hnewToOld_surv v) = v := fun v =>
           hnewToOld_inj (hnew_old (newToOld v) (hnewToOld_surv v))
         -- Surviving parent function `par' : Fin K' → Option (Fin K')`
@@ -5720,18 +5864,32 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
                   mul_le_mul_of_nonneg_left hsum_deg (by linarith [H.c0_ge_one])
             _ = 8 * H.c0 * (D.N : ℝ) := by ring
         -- Surviving root order mapped from `rTopoIdx`
+        have hrootsList : st.rootsArray.toList=rootsOld := by
+          rw [st.hrootsArray,copyWordListToArray_val];rfl
+        have hrootsSize : st.rootsArray.size=rootsOld.length := by
+          simpa only [Array.length_toList] using congrArg List.length hrootsList
+        let rootAt : Fin numRoots→Fin H.K := fun i=>
+          st.rootsArray[i.val]'(by rw [hrootsSize];exact i.isLt)
+        have hrootAt_list (i : Fin numRoots) : rootAt i=rootsOld[i.val]'i.isLt := by
+          have h := congrArg (fun l : List (Fin H.K)=>l[i.val]?) hrootsList
+          simpa only [Array.getElem?_toList,Array.getElem?_eq_getElem (by rw [hrootsSize];exact i.isLt),
+            List.getElem?_eq_getElem i.isLt,Option.some.injEq] using h
         let rootIdxToNew : Fin numRoots → Fin K' := fun i =>
-          let r := rootsOld[i.val]'i.isLt
+          let r := rootAt i
           have hrp : H.parent r = none := by
+            dsimp only [r];rw [hrootAt_list]
             have hm := List.getElem_mem i.isLt
-            dsimp only [rootsOld] at hm; rw [List.mem_filter] at hm; exact of_decide_eq_true hm.2
+            have hm := (congrArg (fun l => rootsOld[i.val]'i.isLt ∈ l) hrootsOld).mp hm
+            exact of_decide_eq_true (List.mem_filter.mp hm).2
           oldToNew r ((hisSurv_spec r).mpr (Or.inr (Or.inl hrp)))
         have hrootIdxToNew_new : ∀ i : Fin numRoots, newToOld (rootIdxToNew i) = rootsOld[i.val]'i.isLt := fun i => by
           dsimp only [rootIdxToNew]
+          simp only [hrootAt_list]
           exact hnew_old (rootsOld[i.val]'i.isLt) ((hisSurv_spec (rootsOld[i.val]'i.isLt)).mpr
             (Or.inr (Or.inl (by
               have hm := List.getElem_mem i.isLt
-              dsimp only [rootsOld] at hm; rw [List.mem_filter] at hm; exact of_decide_eq_true hm.2))))
+              have hm := (congrArg (fun l => rootsOld[i.val]'i.isLt ∈ l) hrootsOld).mp hm
+              exact of_decide_eq_true (List.mem_filter.mp hm).2))))
         have hrootIdxToNew_inj : Function.Injective rootIdxToNew := fun i1 i2 heq => by
           have h := congrArg newToOld heq
           rw [hrootIdxToNew_new, hrootIdxToNew_new] at h
@@ -5749,14 +5907,14 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
           · rintro ⟨i, _, rfl⟩
             rw [hforest'_par]; dsimp only [par']; rw [hrootIdxToNew_new]
             have hm := List.getElem_mem i.isLt
-            dsimp only [rootsOld] at hm; rw [List.mem_filter] at hm
-            rw [of_decide_eq_true hm.2]
+            have hm := (congrArg (fun l => rootsOld[i.val]'i.isLt ∈ l) hrootsOld).mp hm
+            rw [of_decide_eq_true (List.mem_filter.mp hm).2]
           · intro hp
             rw [hforest'_par] at hp; dsimp only [par'] at hp
             cases hp0 : H.parent (newToOld v) with
             | some p0 => rw [hp0] at hp; cases hp
             | none =>
-              have hm : newToOld v ∈ rootsOld := by simp [rootsOld, List.mem_finRange, hp0]
+              have hm : newToOld v ∈ rootsOld := by simp [hrootsOld, List.mem_finRange, hp0]
               obtain ⟨j, hj, hjeq⟩ := List.mem_iff_getElem.mp hm
               refine ⟨⟨j, hj⟩, ?_, ?_⟩
               · rw [hrTopoIdx]; exact hrTopo_s.1.mem_iff.mpr (List.mem_finRange _)
@@ -5782,11 +5940,11 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
           have hm1 : H.toForest.rootOf (H.leaf (D.src e)) ∈ rootsOld := by
             have hp := H.toForest.parent_rootOf (H.leaf (D.src e))
             simp only [OrderedHierarchy.toForest_parent] at hp
-            simp [rootsOld, List.mem_finRange, hp]
+            simp [hrootsOld, List.mem_finRange, hp]
           have hm2 : H.toForest.rootOf (H.leaf (D.dst e)) ∈ rootsOld := by
             have hp := H.toForest.parent_rootOf (H.leaf (D.dst e))
             simp only [OrderedHierarchy.toForest_parent] at hp
-            simp [rootsOld, List.mem_finRange, hp]
+            simp [hrootsOld, List.mem_finRange, hp]
           obtain ⟨j1, hj1, hjeq1⟩ := List.mem_iff_getElem.mp hm1
           obtain ⟨j2, hj2, hjeq2⟩ := List.mem_iff_getElem.mp hm2
           have hr1_eq : r1 = rootIdxToNew ⟨j1, hj1⟩ := by
@@ -6166,7 +6324,7 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
           rw [hrew] at hfinal
           exact lt_irrefl _ hfinal.2
         -- Assemble `NormalizedHierarchy D`!
-        exact ({
+        refine ⟨({
           K := K'
           K_le := hK'_le
           forest := forest'
@@ -6297,7 +6455,88 @@ private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : S
           rootOrder_topo := hrootOrder'_topo
           childRank := fun C => evalDagRank (lightRel C)
           light_acyclic := fun C c1 c2 e hCI hp1 hp2 hne ha1 ha2 hlt =>
-            evalDagRank_lt_of_rel (hlight_acyc C) ⟨hCI, hp1, hp2, hne, e, ha1, ha2, hlt⟩ } : NormalizedHierarchy D))
+            evalDagRank_lt_of_rel (hlight_acyc C) ⟨hCI, hp1, hp2, hne, e, ha1, ha2, hlt⟩ } : NormalizedHierarchy D), ?_⟩
+        refine ⟨{ oldNode := newToOld
+                  leaf_eq := hnew_leaf
+                  ancestor_iff := hanc'_iff
+                  internal_eq := fun _ => rfl
+                  nu_le_height := ?_
+                  root_survives := ?_ }⟩
+        · intro v hv
+          change nu' v ≤ H.height (newToOld v)
+          dsimp only [nu']
+          change H.isInternal (newToOld v) = true at hv
+          simp only [hv, ↓reduceIte]
+          exact (hnu_bounds (newToOld v) hv).2.2.2.2
+        · intro r hr
+          have hs : isSurv r = true := (hisSurv_spec r).mpr (Or.inr (Or.inl hr))
+          refine ⟨oldToNew r hs, hnew_old r hs, ?_⟩
+          change par' (oldToNew r hs) = none
+          dsimp only [par']
+          rw [hnew_old r hs,hr])
+
+/-- Mathematical reference using the same stages at their canonical values. -/
+private noncomputable def referenceNormalizationStages {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) : NormalizationStages H hex :=by
+  let sf:=(selectSpanningForest H hex).val
+  let revDepthOrd:=(reverseComp sf.depthOrd).val
+  let wS:=(computeMasses H sf.ch sf.treeLinks revDepthOrd).val
+  let isNorm:=(computeNormLinks H wS.2).val
+  let cr:=(computeCompRoot H isNorm sf.depthOrd).val
+  let cm:=(computeCompMinH H sf.ch isNorm revDepthOrd).val
+  let utn:=(assignUnits H isNorm cr cm sf.depthOrd).val
+  let eqData:=(computeEqTop H isNorm utn.2.1 sf.depthOrd).val
+  let survList:=(List.finRange H.K).filter (fun u=>eqData.1 u)
+  let oldToNewNat:=(buildLocalIdxGo (fun _ : Fin H.K=>0) 0 survList).val
+  let rootsOld:=(List.finRange H.K).filter (fun u=>decide (H.parent u=none))
+  let rootToIdx:=(buildLocalIdxGo (fun _ : Fin H.K=>0) 0 rootsOld).val
+  let rqAdj:=(buildRootQuotDigraph D rootsOld.length (fun x=>rootToIdx (sf.rootOfArr (H.leaf x)))).val
+  have rqBound : (∑x : Fin rootsOld.length,(rqAdj x).length)≤D.M :=
+    (buildRootQuotDigraph_spec D rootsOld.length (fun x=>rootToIdx (sf.rootOfArr (H.leaf x)))).1
+  exact {
+    sf:=sf
+    hsf:=rfl
+    revDepthOrd:=revDepthOrd
+    hrev:=rfl
+    wS:=wS
+    hwS:=rfl
+    isNorm:=isNorm
+    hisNorm:=rfl
+    cr:=cr
+    hcr:=rfl
+    cm:=cm
+    hcm:=rfl
+    utn:=utn
+    hutn:=rfl
+    eqData:=eqData
+    heqData:=rfl
+    survList:=survList
+    hsurvList:=rfl
+    survivingArray:=(copyWordListToArray survList #[]).val
+    hsurvivingArray:=rfl
+    oldToNewNat:=oldToNewNat
+    hon:=rfl
+    rootsOld:=rootsOld
+    hrootsOld:=rfl
+    rootsArray:=(copyWordListToArray rootsOld #[]).val
+    hrootsArray:=rfl
+    rootToIdx:=rootToIdx
+    hri:=rfl
+    rqAdj:=rqAdj
+    hrq:=rfl
+    rqBound:=rqBound
+    topology:=(topoSort ⟨rootsOld.length,D.M,rqAdj,rqBound⟩).val
+    htopology:=rfl
+  }
+
+private noncomputable def assembleNormalizedHierarchyWithEmbedding {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) (hK0 : H.K≠0) :
+    {NH : NormalizedHierarchy D // Nonempty (NormalizationEmbedding H NH)} :=
+  assembleNormalizedHierarchyWithEmbeddingFromStages H hex hK0 (referenceNormalizationStages H hex)
+
+private noncomputable def assembleNormalizedHierarchy {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) (hK0 : H.K ≠ 0) : NormalizedHierarchy D :=
+  (assembleNormalizedHierarchyWithEmbedding H hex hK0).val
 
 /-- **Lemma 4.3 (`lem:mass`)**: Normalize an `OrderedHierarchy D` (with exact root ancestor
 condition `hex : H.IsExactAnc`) into a `NormalizedHierarchy D` in `O(c0 * N + M + links.length)` ops. -/
@@ -6347,41 +6586,62 @@ noncomputable def normalizeHierarchy {phys : Multigraph} {D : StateGraph phys}
         childRank := fun u => Fin.elim0 (hK0 ▸ u)
         light_acyclic := fun C => Fin.elim0 (hK0 ▸ C) }
   else
-    Comp.bind (selectSpanningForest H hex) fun sf =>
-    Comp.bind (reverseComp sf.depthOrd) fun revDepthOrd =>
-    Comp.bind (computeMasses H sf.ch sf.treeLinks revDepthOrd) fun wS =>
-    Comp.bind (computeNormLinks H wS.2) fun isNorm =>
-    Comp.bind (computeCompRoot H isNorm sf.depthOrd) fun cr =>
-    Comp.bind (computeCompMinH H sf.ch isNorm revDepthOrd) fun cm =>
-    Comp.bind (assignUnits H isNorm cr cm sf.depthOrd) fun utn =>
-    Comp.bind (computeEqTop H isNorm utn.2.1 sf.depthOrd) fun eqData =>
-      let survList : List (Fin H.K) := (List.finRange H.K).filter fun u => eqData.1 u
-    Comp.bind (Comp.emitN .arrayRead H.K survList) fun _ =>
-    Comp.bind (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 survList) fun _ =>
-      let rootsOld : List (Fin H.K) := (List.finRange H.K).filter fun u => decide (H.parent u = none)
-    Comp.bind (Comp.emitN .arrayRead H.K rootsOld) fun _ =>
-    Comp.bind (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 rootsOld) fun rootToIdx =>
-    compBindWith (buildRootQuotDigraph D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x))))
-      fun rqAdj hrq =>
-    Comp.bind (topoSort ⟨rootsOld.length, D.M, rqAdj, by
-      rw [hrq]; exact (buildRootQuotDigraph_spec D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).1⟩)
-      fun _ =>
-    Comp.emitN .arrayWrite (2 * H.K) (assembleNormalizedHierarchy H hex hK0)
+    compBindWith (selectSpanningForest H hex) fun sf hsf =>
+    compBindWith (reverseComp sf.depthOrd) fun revDepthOrd hrev =>
+    compBindWith (computeMasses H sf.ch sf.treeLinks revDepthOrd) fun wS hwS =>
+    compBindWith (computeNormLinks H wS.2) fun isNorm hisNorm =>
+    compBindWith (computeCompRoot H isNorm sf.depthOrd) fun cr hcr =>
+    compBindWith (computeCompMinH H sf.ch isNorm revDepthOrd) fun cm hcm =>
+    compBindWith (assignUnits H isNorm cr cm sf.depthOrd) fun utn hutn =>
+    compBindWith (computeEqTop H isNorm utn.2.1 sf.depthOrd) fun eqData heqData =>
+    compBindWith (Comp.emitN .arrayRead H.K ((List.finRange H.K).filter (fun u=>eqData.1 u))) fun survList hsurvList =>
+    compBindWith (copyWordListToArray survList #[]) fun survivingArray hsurvivingArray =>
+    compBindWith (buildLocalIdxGo (fun _ : Fin H.K=>0) 0 survList) fun oldToNewNat hon =>
+    compBindWith (Comp.emitN .arrayRead H.K ((List.finRange H.K).filter (fun u=>decide (H.parent u=none)))) fun rootsOld hrootsOld =>
+    compBindWith (copyWordListToArray rootsOld #[]) fun rootsArray hrootsArray =>
+    compBindWith (buildLocalIdxGo (fun _ : Fin H.K=>0) 0 rootsOld) fun rootToIdx hri =>
+    compBindWith (buildRootQuotDigraph D rootsOld.length (fun x=>rootToIdx (sf.rootOfArr (H.leaf x)))) fun rqAdj hrq =>
+    have rqBound : (∑x : Fin rootsOld.length,(rqAdj x).length)≤D.M :=by
+      rw [hrq]
+      exact (buildRootQuotDigraph_spec D rootsOld.length (fun x=>rootToIdx (sf.rootOfArr (H.leaf x)))).1
+    compBindWith (topoSort ⟨rootsOld.length,D.M,rqAdj,rqBound⟩) fun topology htopology =>
+    let stages : NormalizationStages H hex := {
+      sf:=sf,hsf:=hsf,revDepthOrd:=revDepthOrd,hrev:=hrev,wS:=wS,hwS:=hwS,
+      isNorm:=isNorm,hisNorm:=hisNorm,cr:=cr,hcr:=hcr,cm:=cm,hcm:=hcm,utn:=utn,hutn:=hutn,
+      eqData:=eqData,heqData:=heqData,survList:=survList,hsurvList:=hsurvList,
+      survivingArray:=survivingArray,hsurvivingArray:=hsurvivingArray,
+      oldToNewNat:=oldToNewNat,hon:=hon,rootsOld:=rootsOld,hrootsOld:=hrootsOld,
+      rootsArray:=rootsArray,hrootsArray:=hrootsArray,
+      rootToIdx:=rootToIdx,hri:=hri,rqAdj:=rqAdj,hrq:=hrq,rqBound:=rqBound,
+      topology:=topology,htopology:=htopology }
+    Comp.emitN .arrayWrite (2*H.K) (assembleNormalizedHierarchyWithEmbeddingFromStages H hex hK0 stages).val
 
 
+/-- Normalization preserves the original hierarchy through contraction. -/
+theorem normalizeHierarchy_embedding {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) (hK : H.K ≠ 0) :
+    Nonempty (NormalizationEmbedding H (normalizeHierarchy H hex).val) := by
+  unfold normalizeHierarchy
+  rw [dif_neg hK]
+  dsimp only [compBindWith, Comp.emitN]
+  exact (assembleNormalizedHierarchyWithEmbedding H hex hK).property
+
+set_option maxHeartbeats 2000000 in
 /-- **Lemma 4.3 (`lem:mass`) Cost Bound**: `normalizeHierarchy H hex` runs in
 `O(c0 * N + M + links.length)` primitive operations. -/
-theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
+theorem normalizeHierarchy_cost_le_sharp {phys : Multigraph} {D : StateGraph phys}
     (H : OrderedHierarchy D) (hex : H.IsExactAnc) :
     ((normalizeHierarchy H hex).cost : ℝ) ≤
-      4000 * (H.c0 * (D.N : ℝ) + (D.M : ℝ) + (H.links.length : ℝ)) := by
+      3900 * (treeQueryOverhead : ℝ) * (H.c0 * (D.N : ℝ) + (D.M : ℝ) + (H.links.length : ℝ)) := by
   by_cases hK0 : H.K = 0
   · simp only [normalizeHierarchy, hK0, ↓reduceDIte, Comp.pure_cost, Nat.cast_zero]
     have := H.c0_ge_one; positivity
   · have hK1 : 1 ≤ H.K := Nat.pos_of_ne_zero hK0
     have hK2N : H.K ≤ 2 * D.N := H.K_le_two_mul_N
+    have hNscale : D.N ≤ treeQueryOverhead * D.N := by
+      simpa only [Nat.one_mul] using Nat.mul_le_mul_right D.N treeQueryOverhead_pos
     unfold normalizeHierarchy
-    simp only [hK0, ↓reduceDIte, Comp.bind_cost', compBindWith_cost, Comp.emitN_cost]
+    simp only [hK0, ↓reduceDIte, Comp.bind_cost', compBindWith_cost, Comp.emitN_cost,copyWordListToArray_cost]
     set sf := (selectSpanningForest H hex).val
     set revDepthOrd := (reverseComp sf.depthOrd).val
     set wS := (computeMasses H sf.ch sf.treeLinks revDepthOrd).val
@@ -6395,28 +6655,28 @@ theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
     set rootToIdx := (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 rootsOld).val
     set rqAdj := (buildRootQuotDigraph D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).val
     have hrev_eq : revDepthOrd = sf.depthOrd.reverse := rfl
-    have c1 : (selectSpanningForest H hex).cost ≤ 3500 * D.N + 100 * H.links.length :=
+    have c1 : (selectSpanningForest H hex).cost ≤ 3600 * treeQueryOverhead * D.N + 100 * treeQueryOverhead * H.links.length :=
       selectSpanningForest_cost_le H hex hK1
     have c2 : (reverseComp sf.depthOrd).cost = H.K := by
       simp [reverseComp, sf.depthOrd_perm.length_eq]
-    have c3 : (computeMasses H sf.ch sf.treeLinks revDepthOrd).cost ≤ 6 * H.K + D.N := by
+    have c3 : (computeMasses H sf.ch sf.treeLinks revDepthOrd).cost ≤ 11 * H.K + D.N + 1 := by
       rw [hrev_eq]; exact (computeMasses_spec H sf).2.2
-    have c4 : (computeNormLinks H wS.2).cost ≤ 4 * H.K := (computeNormLinks_spec H wS.2).2
+    have c4 : (computeNormLinks H wS.2).cost ≤ 9 * H.K + 1 := (computeNormLinks_spec H wS.2).2
     have hisNorm_iff : ∀ u, isNorm u = true ↔
         H.isInternal u = true ∧ ∃ p, H.parent u = some p ∧ H.height p ≤ 4 * wS.2 u :=
       (computeNormLinks_spec H wS.2).1
     have hisNorm_int : ∀ u, isNorm u = true → H.isInternal u = true ∧ (H.parent u).isSome := by
       intro u hu; obtain ⟨hI, p, hp, _⟩ := (hisNorm_iff u).mp hu; exact ⟨hI, by simp [hp]⟩
     have hcr_s := computeCompRoot_spec H isNorm hisNorm_int sf.depthOrd sf.depthOrd_perm sf.depthOrd_sorted
-    have c5 : (computeCompRoot H isNorm sf.depthOrd).cost ≤ 2 * H.K := hcr_s.2.2.2.2.2.2
+    have c5 : (computeCompRoot H isNorm sf.depthOrd).cost ≤ 7 * H.K + 1 := hcr_s.2.2.2.2.2.2
     have hcm_s := computeCompMinH_spec H sf isNorm hisNorm_int cr hcr_s.1 hcr_s.2.1 hcr_s.2.2.2.1
-    have c6 : (computeCompMinH H sf.ch isNorm revDepthOrd).cost ≤ 4 * H.K := by
+    have c6 : (computeCompMinH H sf.ch isNorm revDepthOrd).cost ≤ 15 * H.K + 1 := by
       rw [hrev_eq]; exact hcm_s.2
     have hutn_s := assignUnits_spec H sf isNorm hisNorm_int cr hcr_s.1 hcr_s.2.1 hcr_s.2.2.1
       hcr_s.2.2.2.1 hcr_s.2.2.2.2.1 cm (fun u hu => by dsimp only [cm]; rw [hrev_eq]; exact (hcm_s.1 u hu).1)
       (fun u hu => by dsimp only [cm]; rw [hrev_eq]; exact (hcm_s.1 u hu).2)
     have c7 : (assignUnits H isNorm cr cm sf.depthOrd).cost ≤
-        6 * H.K + 5 * ∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true),
+        12 * H.K + 1 + 5 * ∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true),
           match H.parent u with | none => 0 | some p => utn.2.1 p - utn.2.1 u := hutn_s.2.2.2
     have hcross_R : ((∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true),
         match H.parent u with | none => 0 | some p => utn.2.1 p - utn.2.1 u : ℕ) : ℝ) ≤
@@ -6429,7 +6689,7 @@ theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
         (by dsimp only [wS]; rw [hrev_eq]; exact (computeMasses_spec H sf).2.1)
         isNorm hisNorm_iff cr hcr_s.1 hcr_s.2.1 hcr_s.2.2.2.1 hcr_s.2.2.2.2.2.1
         cm hcm_pos utn.2.1 (fun u hu => ⟨(hutn_s.1 u hu).2.1, (hutn_s.1 u hu).2.2.1⟩)
-    have c8 : (computeEqTop H isNorm utn.2.1 sf.depthOrd).cost ≤ 2 * H.K := by
+    have c8 : (computeEqTop H isNorm utn.2.1 sf.depthOrd).cost ≤ 7 * H.K + 1 := by
       have h := Comp.foldlM_cost_le (fun (st : (Fin H.K → Bool) × (Fin H.K → Fin H.K)) u =>
         if H.isInternal u then
           match H.parent u with
@@ -6454,20 +6714,23 @@ theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
       rw [(buildLocalIdxGo_spec _ _ _ ((List.nodup_finRange H.K).filter _)).2.2]
       calc survList.length ≤ (List.finRange H.K).length := List.length_filter_le _ _
         _ = H.K := List.length_finRange
+    have hsurv_le : survList.length ≤ H.K := by
+      calc survList.length ≤ (List.finRange H.K).length := List.length_filter_le _ _
+        _ = H.K := List.length_finRange
     have hroots_le : rootsOld.length ≤ H.K := by
       calc rootsOld.length ≤ (List.finRange H.K).length := List.length_filter_le _ _
         _ = H.K := List.length_finRange
     have c10 : (buildLocalIdxGo (fun _ : Fin H.K => 0) 0 rootsOld).cost ≤ H.K := by
       rw [(buildLocalIdxGo_spec _ _ _ ((List.nodup_finRange H.K).filter _)).2.2]; exact hroots_le
     have c11 : (buildRootQuotDigraph D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).cost ≤
-        rootsOld.length + 2 * D.M := (buildRootQuotDigraph_spec D _ _).2.2
+        rootsOld.length + 7 * D.M + 1 := (buildRootQuotDigraph_spec D _ _).2.2
     have htopo : (topoSort ⟨rootsOld.length, D.M, rqAdj,
         (buildRootQuotDigraph_spec D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).1⟩).cost ≤
         6 * rootsOld.length + 8 * D.M + 1 := topoSort_cost_le _
     set crossSum := ∑ u ∈ Finset.univ.filter (fun u : Fin H.K => isNorm u = true),
       match H.parent u with | none => 0 | some p => utn.2.1 p - utn.2.1 u
     have htotal_nat :
-        (selectSpanningForest H hex).cost +
+        2*survList.length+2*rootsOld.length+((selectSpanningForest H hex).cost +
           ((reverseComp sf.depthOrd).cost +
             ((computeMasses H sf.ch sf.treeLinks revDepthOrd).cost +
               ((computeNormLinks H wS.2).cost +
@@ -6480,11 +6743,13 @@ theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
                             ((buildRootQuotDigraph D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).cost +
                               ((topoSort ⟨rootsOld.length, D.M, rqAdj,
                                 (buildRootQuotDigraph_spec D rootsOld.length
-                                  (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).1⟩).cost + 2 * H.K))))))))))))) ≤
-        3600 * D.N + 5 * crossSum + 10 * D.M + 100 * H.links.length := by
+                                  (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).1⟩).cost + 2 * H.K)))))))))))))) ≤
+        3800 * treeQueryOverhead * D.N + 5 * crossSum + 20 * D.M + 100 * treeQueryOverhead * H.links.length := by
+      clear * - c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 htopo hK2N hNscale hK1 hroots_le hsurv_le
+      simp only [Nat.mul_assoc] at c1 ⊢
       omega
     have hcast :
-        (((selectSpanningForest H hex).cost +
+        ((2*survList.length+2*rootsOld.length+((selectSpanningForest H hex).cost +
           ((reverseComp sf.depthOrd).cost +
             ((computeMasses H sf.ch sf.treeLinks revDepthOrd).cost +
               ((computeNormLinks H wS.2).cost +
@@ -6497,13 +6762,53 @@ theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
                             ((buildRootQuotDigraph D rootsOld.length (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).cost +
                               ((topoSort ⟨rootsOld.length, D.M, rqAdj,
                                 (buildRootQuotDigraph_spec D rootsOld.length
-                                  (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).1⟩).cost + 2 * H.K))))))))))))) : ℕ) : ℝ) ≤
-        3600 * (D.N : ℝ) + 5 * (crossSum : ℝ) + 10 * (D.M : ℝ) + 100 * (H.links.length : ℝ) := by
+                                  (fun x => rootToIdx (sf.rootOfArr (H.leaf x)))).1⟩).cost + 2 * H.K)))))))))))))) : ℕ) : ℝ) ≤
+        3800 * (treeQueryOverhead : ℝ) * (D.N : ℝ) + 5 * (crossSum : ℝ) + 20 * (D.M : ℝ) + 100 * (treeQueryOverhead : ℝ) * (H.links.length : ℝ) := by
       exact_mod_cast htotal_nat
     have hc0 := H.c0_ge_one
     have hN_nn : (0 : ℝ) ≤ (D.N : ℝ) := Nat.cast_nonneg _
     have hM_nn : (0 : ℝ) ≤ (D.M : ℝ) := Nat.cast_nonneg _
     have hL_nn : (0 : ℝ) ≤ (H.links.length : ℝ) := Nat.cast_nonneg _
-    exact hcast.trans (by nlinarith)
+    have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
+    have hκM := mul_le_mul_of_nonneg_right hκ hM_nn
+    have hc0N_nn : 0 ≤ H.c0 * (D.N : ℝ) := mul_nonneg (by linarith) hN_nn
+    have hκc0N := mul_le_mul_of_nonneg_right hκ hc0N_nn
+    have hκN := mul_le_mul_of_nonneg_right hc0 (mul_nonneg (by linarith : (0 : ℝ) ≤ (treeQueryOverhead : ℝ)) hN_nn)
+    have hκL := mul_nonneg (by linarith : (0 : ℝ) ≤ (treeQueryOverhead : ℝ)) hL_nn
+    have hκNnn := mul_nonneg (by linarith : (0 : ℝ) ≤ (treeQueryOverhead : ℝ)) hN_nn
+    have hupper :
+        3800 * (treeQueryOverhead : ℝ) * (D.N : ℝ) + 5 * (crossSum : ℝ) +
+          20 * (D.M : ℝ) + 100 * (treeQueryOverhead : ℝ) * (H.links.length : ℝ) ≤
+        3900 * (treeQueryOverhead : ℝ) *
+          (H.c0 * (D.N : ℝ) + (D.M : ℝ) + (H.links.length : ℝ)) := by
+      nlinarith only [hκM,hκc0N,hκN,hκL,hκNnn,hcross_R]
+    convert hcast.trans hupper using 1 <;> simp only [Comp.emitN_val] <;> push_cast <;> ring
+
+/-- The executed counting-sort pass alone pays twelve operations per hierarchy node. -/
+theorem normalizeHierarchy_cost_ge (phys : Multigraph) (D : StateGraph phys)
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) :
+    12 * H.K ≤ (normalizeHierarchy H hex).cost := by
+  by_cases hK : H.K=0
+  · simp only [hK, Nat.mul_zero, Nat.zero_le]
+  · have hsort : (sortByDepth H.toForest).cost=12*H.K := by
+      unfold sortByDepth
+      rw [countingSort_cost_eq, List.length_finRange]
+      omega
+    have hselect : 12*H.K≤(selectSpanningForest H hex).cost := by
+      unfold selectSpanningForest
+      simp only [compBindWith_cost]
+      omega
+    unfold normalizeHierarchy
+    simp only [hK, ↓reduceDIte, compBindWith_cost, Comp.emitN_cost]
+    omega
+
+/-- The public normalization bound leaves room for retained input caches. -/
+theorem normalizeHierarchy_cost_le {phys : Multigraph} {D : StateGraph phys}
+    (H : OrderedHierarchy D) (hex : H.IsExactAnc) :
+    ((normalizeHierarchy H hex).cost : ℝ) ≤
+      4000 * (treeQueryOverhead : ℝ) * (H.c0 * (D.N : ℝ) + (D.M : ℝ) + (H.links.length : ℝ)) := by
+  have h := normalizeHierarchy_cost_le_sharp H hex
+  have hn : (0:ℝ)≤((normalizeHierarchy H hex).cost:ℝ) := Nat.cast_nonneg _
+  nlinarith only [h,hn]
 
 end SSSP.Evaluation

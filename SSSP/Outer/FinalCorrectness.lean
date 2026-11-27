@@ -1,5 +1,14 @@
+import SSSP.Model.ExpectedOperationCounts
 import SSSP.Outer.AlgorithmCorrectness
 import SSSP.Outer.TheoremMain
+
+/-!
+Public correctness and operation-count conclusions for the assembled algorithm.
+The MST backend uses the attributed indexed Fibonacci-heap and initializable-array
+interfaces in `SSSP.External`; their exact normalized cost contracts are listed
+in `scripts/external_axioms.json`. No operation-count premise is supplied by the
+caller of these theorems. Counts refer to the audited `Comp`/`LVComp` traces.
+-/
 
 set_option autoImplicit false
 
@@ -27,5 +36,27 @@ theorem paper_main :
   refine ⟨Outer.shortestPathsWorkConstant, Outer.shortestPathsWorkConstant_ne_top, ?_⟩
   intro G s
   exact ⟨Outer.shortestPaths_correct G s, Outer.shortestPaths_expectedCost_le G s⟩
+
+/-- Expected additions and comparisons of the actual terminating implementation
+traces obey the same absolute work bound. -/
+theorem theorem_main_operations (G : Multigraph) (s : Fin G.n) :
+    LVComp.AlwaysCorrect (Outer.shortestPaths G s) (fun out => out.IsCorrect) ∧
+    LVComp.expectedAdditionCount (Outer.shortestPaths G s)+
+      LVComp.expectedComparisonCount (Outer.shortestPaths G s)≤
+        Outer.shortestPathsWorkConstant*Outer.ssspWork G :=
+  ⟨Outer.shortestPaths_correct G s,
+    (LVComp.expectedAdditionCount_add_expectedComparisonCount_le_cost _).trans
+      (Outer.shortestPaths_expectedCost_le G s)⟩
+
+/-- The paper's comparison-addition conclusion for the recorded implementation. -/
+theorem paper_main_operations :
+    ∃C : ENNReal,C≠⊤ ∧∀(G : Multigraph)(s : Fin G.n),
+      LVComp.AlwaysCorrect (Outer.shortestPaths G s) (fun out => out.IsCorrect) ∧
+      LVComp.expectedAdditionCount (Outer.shortestPaths G s)+
+        LVComp.expectedComparisonCount (Outer.shortestPaths G s)≤
+          C*((G.m : ENNReal)+(G.n : ENNReal)*ENNReal.ofReal (tau G.n)) := by
+  refine ⟨Outer.shortestPathsWorkConstant,Outer.shortestPathsWorkConstant_ne_top,?_⟩
+  intro G s
+  exact theorem_main_operations G s
 
 end SSSP

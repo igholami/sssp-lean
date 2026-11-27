@@ -136,7 +136,12 @@ theorem outerMacroName_bounds (e : Fin (outerPrunedGraph D cert hmst).m)
 /-- Alignment factor `F_nat`: least power of two strictly larger than
 `2 * ⌈P⌉ * (2h + 1) * (8 * 16^2 * h)^2`. -/
 noncomputable def outerFNat : ℕ :=
-  2 ^ Nat.clog 2 (2 * Nat.ceil cert.P * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 + 1)
+  2 ^ Nat.clog 2 (2 * cert.pCeil * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 + 1)
+
+/-- Mathematical ceiling occurs only in this specification of the stored register. -/
+theorem outerFNat_eq_ceil : outerFNat D cert =
+    2 ^ Nat.clog 2 (2 * Nat.ceil cert.P * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 + 1) := by
+  simp only [outerFNat, cert.pCeil_eq]
 
 /-- Real alignment factor `F > 2 * P * (2h + 1) * (8 * 16^2 * h)^2`. -/
 noncomputable def outerF : ℝ := (outerFNat D cert : ℝ)
@@ -144,8 +149,9 @@ noncomputable def outerF : ℝ := (outerFNat D cert : ℝ)
 theorem outerF_gt_product :
     2 * cert.P * (2 * (D.h : ℝ) + 1) * (8 * (16 : ℝ) ^ 2 * (D.h : ℝ)) ^ 2 < outerF D cert := by
   have hpow : 2 * Nat.ceil cert.P * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 + 1 ≤
-      outerFNat D cert :=
-    Nat.le_pow_clog (by norm_num) _
+      outerFNat D cert := by
+    rw [outerFNat_eq_ceil]
+    exact Nat.le_pow_clog (by norm_num) _
   have hcast : ((2 * Nat.ceil cert.P * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 + 1 : ℕ) : ℝ) ≤
       outerF D cert := by
     unfold outerF; exact_mod_cast hpow
@@ -179,17 +185,15 @@ theorem outerF_le_upper :
       4 * (cert.P + 1) * (2 * (D.h : ℝ) + 1) * (8 * (16 : ℝ) ^ 2 * (D.h : ℝ)) ^ 2 + 4 := by
   set M := 2 * Nat.ceil cert.P * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 + 1
   have hMgt1 : 1 < M := by
-    have hP1 : 1 ≤ Nat.ceil cert.P := Nat.one_le_iff_ne_zero.mpr (by
-      intro h0
-      have := Nat.le_ceil cert.P
-      rw [h0] at this; simp at this; linarith [cert.P_ge_one])
+    have hP1 : 1 ≤ Nat.ceil cert.P :=
+      Nat.one_le_ceil_iff.mpr (lt_of_lt_of_le zero_lt_one cert.P_ge_one)
     have hh2 : 2 ≤ D.h := by unfold OwnerDecomp.h; have := D.hb; omega
     have hprod : 2 * 1 * (2 * 2 + 1) * (8 * 16 ^ 2 * 2) ^ 2 ≤
         2 * Nat.ceil cert.P * (2 * D.h + 1) * (8 * 16 ^ 2 * D.h) ^ 2 := by
       gcongr
     omega
   have hle : outerFNat D cert ≤ 2 * M := by
-    unfold outerFNat
+    rw [outerFNat_eq_ceil]
     change 2 ^ Nat.clog 2 M ≤ 2 * M
     have hlog_pos : 1 ≤ Nat.clog 2 M := Nat.clog_pos (by norm_num) hMgt1
     have hlt : 2 ^ (Nat.clog 2 M - 1) < M := Nat.pow_pred_clog_lt_self (by norm_num) hMgt1
@@ -222,6 +226,30 @@ theorem outer_edge_ratio_lt_F :
   have h2 : 8 * (16 : ℝ) ^ 2 * (D.h : ℝ) ≤ (8 * (16 : ℝ) ^ 2 * (D.h : ℝ)) ^ 2 := by nlinarith
   nlinarith
 
+/-- A macro edge attaining `B_0 z` names `z`: if `augB_0 z = b0`, `augTheta z = th` and the
+macro edge `e` has weight `b0`, then its compressed name `a` satisfies `a ≤ th < outerF * a`. -/
+theorem compressedName_bounds_of_base_witness {z : AugState D cert hmst} {th b0 : ℝ}
+    (hth : augTheta D cert hmst z = (th : WithTop ℝ))
+    (hb0_eq : augB_0 D cert hmst z = (b0 : WithTop ℝ))
+    (e : Fin (outerPrunedGraph D cert hmst).m)
+    (hm : (outerRadialParams D cert hmst).isMacro e = true)
+    (hwe : (outerPrunedGraph D cert hmst).w e = b0) :
+    outerMacroName D cert hmst e hm ≤ th ∧
+      th < outerF D cert * outerMacroName D cert hmst e hm := by
+  obtain ⟨_, hb0_le_th, hth_le⟩ := (outer_bottleneck D cert hmst z).2 b0 th hb0_eq hth
+  obtain ⟨ha_pos, ha_le, hw_le⟩ := outerMacroName_bounds D cert hmst e hm
+  rw [hwe] at ha_le hw_le
+  refine ⟨ha_le.trans hb0_le_th, ?_⟩
+  have hrat := outer_bottleneck_ratio_lt_F D cert
+  have h1 : th ≤ 4 * (16 : ℝ) ^ 2 * (D.h : ℝ) * (2 * cert.P * (2 * (D.h : ℝ) + 1)) *
+      outerMacroName D cert hmst e hm := by
+    have hmul : 4 * (16 : ℝ) ^ 2 * (D.h : ℝ) * b0 ≤
+        4 * (16 : ℝ) ^ 2 * (D.h : ℝ) *
+          (2 * cert.P * (2 * (D.h : ℝ) + 1) * outerMacroName D cert hmst e hm) :=
+      mul_le_mul_of_nonneg_left hw_le (by positivity)
+    linarith
+  nlinarith
+
 /-- For any state `z` with finite `augTheta z = th`, there exists a macro edge `e` of
 `outerPrunedGraph` whose compressed name `a = outerMacroName e` satisfies
 `a ≤ th < outerF * a`. -/
@@ -235,15 +263,10 @@ theorem exists_compressedName_for_augTheta {z : AugState D cert hmst} {th : ℝ}
     (outer_bottleneck D cert hmst z).1.mpr (by rw [hth]; exact WithTop.coe_lt_top th)
   obtain ⟨b0, hb0⟩ := WithTop.ne_top_iff_exists.mp (ne_of_lt hb0_lt)
   have hb0_eq : augB_0 D cert hmst z = (b0 : WithTop ℝ) := hb0.symm
-  obtain ⟨_, hb0_le_th, hth_le⟩ := (outer_bottleneck D cert hmst z).2 b0 th hb0_eq hth
   -- `b0 = max (augI_0 z) (augO_0 z)` is attained by either `augI_0` or `augO_0`.
   have hb0_att : ∃ (e : Fin (outerPrunedGraph D cert hmst).m),
       (outerRadialParams D cert hmst).isMacro e = true ∧
       (outerPrunedGraph D cert hmst).w e = b0 := by
-    have hI_le : augI_0 D cert hmst z ≤ (b0 : WithTop ℝ) := by
-      rw [← hb0_eq]; exact le_max_left _ _
-    have hO_le : augO_0 D cert hmst z ≤ (b0 : WithTop ℝ) := by
-      rw [← hb0_eq]; exact le_max_right _ _
     rcases le_total (augI_0 D cert hmst z) (augO_0 D cert hmst z) with hIO | hOI
     · have hO_eq : augO_0 D cert hmst z = (b0 : WithTop ℝ) := by
         rw [← hb0_eq]; unfold augB_0; rw [max_eq_right hIO]
@@ -254,18 +277,7 @@ theorem exists_compressedName_for_augTheta {z : AugState D cert hmst} {th : ℝ}
       obtain ⟨e, _, _, hm, _, hw⟩ := augI_0_attained D cert hmst hI_eq
       exact ⟨e, hm.1, hw⟩
   obtain ⟨e, hm, hwe⟩ := hb0_att
-  obtain ⟨ha_pos, ha_le, hw_le⟩ := outerMacroName_bounds D cert hmst e hm
-  rw [hwe] at ha_le hw_le
-  refine ⟨e, hm, ha_le.trans hb0_le_th, ?_⟩
-  have hrat := outer_bottleneck_ratio_lt_F D cert
-  have h1 : th ≤ 4 * (16 : ℝ) ^ 2 * (D.h : ℝ) * (2 * cert.P * (2 * (D.h : ℝ) + 1)) *
-      outerMacroName D cert hmst e hm := by
-    have hmul : 4 * (16 : ℝ) ^ 2 * (D.h : ℝ) * b0 ≤
-        4 * (16 : ℝ) ^ 2 * (D.h : ℝ) *
-          (2 * cert.P * (2 * (D.h : ℝ) + 1) * outerMacroName D cert hmst e hm) :=
-      mul_le_mul_of_nonneg_left hw_le (by positivity)
-    linarith
-  nlinarith
+  exact ⟨e, hm, compressedName_bounds_of_base_witness D cert hmst hth hb0_eq e hm hwe⟩
 
 /-! ### Ordinary Block Invariants, Scale `s_U`, and Intrastate Weight Bound -/
 

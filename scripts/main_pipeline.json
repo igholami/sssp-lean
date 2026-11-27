@@ -1,0 +1,661 @@
+{
+  "description": "Reviewed active pipeline declarations and certificates expected in the public theorem proof closure. This manifest does not certify runtime dataflow or operation accounting; those require separate manual audits.",
+  "roots": [
+    "SSSP.main"
+  ],
+  "stages": [
+    {
+      "stage": "whole algorithm",
+      "implementation": "SSSP.Outer.shortestPaths",
+      "certificates": [
+        "SSSP.Outer.shortestPaths_expectedCost_le",
+        "SSSP.Outer.shortestPaths_correct"
+      ]
+    },
+    {
+      "stage": "zero contraction",
+      "implementation": "SSSP.Outer.contractZeroComponents",
+      "certificates": [
+        "SSSP.Outer.contractZeroComponents_cost_le",
+        "SSSP.Outer.storedZeroGraph_dist_eq"
+      ]
+    },
+    {
+      "stage": "singleton branch",
+      "implementation": "SSSP.Outer.singletonBranch",
+      "certificates": [
+        "SSSP.Outer.singletonBranch_cost_le",
+        "SSSP.Outer.singletonBranch_correct"
+      ]
+    },
+    {
+      "stage": "bounded branch",
+      "implementation": "SSSP.Outer.boundedBranch",
+      "certificates": [
+        "SSSP.Outer.boundedBranch_cost_le_aux",
+        "SSSP.Outer.boundedBranch_correct"
+      ]
+    },
+    {
+      "stage": "positive pipeline",
+      "implementation": "SSSP.Outer.positiveShortestPaths",
+      "certificates": [
+        "SSSP.Outer.positiveShortestPaths_expectedCost_linear",
+        "SSSP.Outer.positiveShortestPaths_correct"
+      ]
+    },
+    {
+      "stage": "scale returned graph",
+      "implementation": "SSSP.Primitives.buildScaledPosGraph",
+      "certificates": [
+        "SSSP.Primitives.buildScaledPosGraph_cost"
+      ]
+    },
+    {
+      "stage": "retained MST selection",
+      "implementation": "SSSP.Primitives.buildMSTSelection",
+      "certificates": [
+        "SSSP.Primitives.buildMSTSelection_cost",
+        "SSSP.Outer.RetainedPositivePrefix.isMST"
+      ]
+    },
+    {
+      "stage": "retained owner prefix",
+      "implementation": "SSSP.Outer.buildRetainedPositivePrefix",
+      "certificates": [
+        "SSSP.Outer.buildRetainedPositivePrefix_cost_le",
+        "SSSP.Outer.RetainedPositivePrefix.isMST"
+      ]
+    },
+    {
+      "stage": "retained owner rows",
+      "implementation": "SSSP.Local.buildRetainedOwnerConstructionData",
+      "certificates": [
+        "SSSP.Local.buildRetainedOwnerConstructionData_cost"
+      ],
+      "contracts": [
+        "SSSP.Local.OwnerConstructionData.owner_eq"
+      ],
+      "provenance": "Consumers use the retained OwnerConstructionData.owner_eq field directly. The convenience theorem applying congrFun to that field is unused."
+    },
+    {
+      "stage": "routing wrapper",
+      "implementation": "SSSP.Auxiliary.nameOwnerRoutes",
+      "certificates": [
+        "SSSP.Outer.outer_nameOwnerRoutes_expectedCost_le",
+        "SSSP.Auxiliary.nameOwnerRoutes_spec"
+      ],
+      "provenance": "The public outer cost proof uses the projected-graph wrapper bound directly; the generic standalone wrapper cost specialization is unused."
+    },
+    {
+      "stage": "routing construction",
+      "implementation": "SSSP.Routing.nameConstructedRoutes",
+      "certificates": [
+        "SSSP.Routing.nameConstructedRoutes_expectedCost_le",
+        "SSSP.Routing.nameConstructedRoutes_correct"
+      ]
+    },
+    {
+      "stage": "retained positive continuation",
+      "implementation": "SSSP.Outer.positiveRoutedRetained",
+      "certificates": [
+        "SSSP.Outer.positiveRoutedRetained_reference"
+      ]
+    },
+    {
+      "stage": "owner coordinates",
+      "implementation": "SSSP.Outer.retainedScaledOwnerCoordinates",
+      "certificates": [
+        "SSSP.Outer.ownerCoordinateProvider_cost",
+        "SSSP.Outer.positiveRoutedRetained_reference"
+      ],
+      "provenance": "The standalone provider equality is reflexivity; its value is unfolded in the active positiveRoutedRetained_reference continuation proof."
+    },
+    {
+      "stage": "owner scheduler core",
+      "implementation": "SSSP.Auxiliary.computeOwnerCoordinatesRuntime",
+      "certificates": [
+        "SSSP.Auxiliary.computeOwnerCoordinatesRuntime_cost",
+        "SSSP.Auxiliary.ownerDistancesWithIndexRuntime_refines"
+      ]
+    },
+    {
+      "stage": "outer coordinate assembly",
+      "implementation": "SSSP.Outer.buildOuterHierarchyWithOwnerCoordinates",
+      "certificates": [
+        "SSSP.Outer.buildOuterHierarchyWithOwnerCoordinates_cost"
+      ]
+    },
+    {
+      "stage": "outer hierarchy",
+      "implementation": "SSSP.Outer.buildOuterHierarchy",
+      "certificates": [
+        "SSSP.Outer.buildOuterHierarchy_cost_le",
+        "SSSP.Outer.buildOuterHierarchy_links_length"
+      ]
+    },
+    {
+      "stage": "numeric outer forest",
+      "implementation": "SSSP.Outer.buildPreparedNumericOuterForest",
+      "certificates": [
+        "SSSP.Outer.buildPreparedNumericOuterForest_cost_physical",
+        "SSSP.Outer.PreparedNumericOuterForest.certificate"
+      ]
+    },
+    {
+      "stage": "numeric outer partition",
+      "implementation": "SSSP.Outer.buildPreparedNumericOuterPartitionHierarchy",
+      "certificates": [
+        "SSSP.Outer.buildPreparedNumericOuterPartitionHierarchy_cost",
+        "SSSP.Outer.buildPreparedNumericOuterPartitionHierarchy_atoms_lt"
+      ]
+    },
+    {
+      "stage": "local public",
+      "implementation": "SSSP.Local.constructLocal",
+      "certificates": [
+        "SSSP.Local.constructLocal_cost_le"
+      ],
+      "contracts": [
+        "SSSP.Local.LocalHierarchyResult"
+      ]
+    },
+    {
+      "stage": "local general retained",
+      "implementation": "SSSP.Local.constructRuntimeLocalGeneralRetained",
+      "certificates": [
+        "SSSP.Local.constructRuntimeLocalGeneralRetained_cost",
+        "SSSP.Local.constructRuntimeLocalGeneralRetained_links_length"
+      ]
+    },
+    {
+      "stage": "local small stored",
+      "implementation": "SSSP.Local.constructLocalSmallStored",
+      "certificates": [
+        "SSSP.Local.constructLocalSmallStored_cost_le"
+      ]
+    },
+    {
+      "stage": "physical-link pruning",
+      "implementation": "SSSP.Local.buildPrunedOrderedHierarchy",
+      "certificates": [
+        "SSSP.Local.buildPrunedOrderedHierarchy_cost",
+        "SSSP.Local.buildPrunedOrderedHierarchy_exactAnc"
+      ]
+    },
+    {
+      "stage": "stored normalization",
+      "implementation": "SSSP.Evaluation.normalizeHierarchyStoredTwo",
+      "certificates": [
+        "SSSP.Evaluation.normalizeHierarchyStoredTwo_refines"
+      ]
+    },
+    {
+      "stage": "stored child ordering",
+      "implementation": "SSSP.Evaluation.orderChildrenStored",
+      "certificates": [
+        "SSSP.Evaluation.orderChildrenStored_refines"
+      ]
+    },
+    {
+      "stage": "stored runtime evaluation",
+      "implementation": "SSSP.Evaluation.evaluateHierarchyStoredRuntime",
+      "certificates": [
+        "SSSP.Evaluation.evaluateHierarchyStoredRuntime_refines"
+      ]
+    },
+    {
+      "stage": "outer evaluation",
+      "implementation": "SSSP.Outer.evaluateOuter",
+      "certificates": [
+        "SSSP.Outer.evaluateOuter_cost_le",
+        "SSSP.Outer.evaluateOuter_correct"
+      ]
+    },
+    {
+      "stage": "retained distance recovery",
+      "implementation": "SSSP.Primitives.recoverRetainedScaledDistances",
+      "certificates": [
+        "SSSP.Primitives.recoverRetainedScaledDistances_reference"
+      ]
+    },
+    {
+      "stage": "restore original output",
+      "implementation": "SSSP.Outer.restoreSSSPOutput",
+      "certificates": [
+        "SSSP.Outer.restoreSSSPOutput_cost_le",
+        "SSSP.Outer.restoreSSSPOutput_correct"
+      ]
+    },
+    {
+      "stage": "stored independent sampled rows",
+      "implementation": "SSSP.Routing.sampleStoredRows",
+      "certificates": [
+        "SSSP.Routing.sampleStoredRows_valPMF",
+        "SSSP.Routing.sampleStoredRows_expectedCost"
+      ]
+    },
+    {
+      "stage": "stored sequential partition rows",
+      "implementation": "SSSP.Primitives.buildStoredSequentialRows",
+      "certificates": [
+        "SSSP.Primitives.buildStoredSequentialRows_val",
+        "SSSP.Primitives.buildStoredSequentialRows_cost"
+      ]
+    },
+    {
+      "stage": "stored quotient incidence graph",
+      "implementation": "SSSP.Routing.buildStoredQuotientGraph",
+      "certificates": [
+        "SSSP.Routing.buildStoredQuotientGraph_val",
+        "SSSP.Routing.buildStoredQuotientGraph_cost_reference"
+      ]
+    },
+    {
+      "stage": "stored sampled quotient",
+      "implementation": "SSSP.Routing.buildStoredSampleQuotientAt",
+      "certificates": [
+        "SSSP.Routing.buildStoredSampleQuotientAt_val",
+        "SSSP.Routing.buildStoredSampleQuotientAt_cost_reference"
+      ]
+    },
+    {
+      "stage": "all-band stored quotient sweep",
+      "implementation": "SSSP.Routing.buildAllStoredQuotients",
+      "certificates": [
+        "SSSP.Routing.buildAllStoredQuotients_cost_le"
+      ],
+      "contracts": [
+        "SSSP.Routing.QuotientData"
+      ],
+      "provenance": "Every returned band has the proof-carrying QuotientData contract, consumed directly by stored preprocessing and quotient lifting. The standalone equality to the reference sweep is unused; per-quotient value refinement is separately gated."
+    },
+    {
+      "stage": "stored dependent sampled band rows",
+      "implementation": "SSSP.Routing.sampleStoredDependentRowsPrefix",
+      "certificates": [
+        "SSSP.Routing.sampleStoredDependentRowsPrefix_valPMF",
+        "SSSP.Routing.sampleStoredDependentRowsPrefix_expectedCost"
+      ]
+    },
+    {
+      "stage": "cached concatenation row offsets",
+      "implementation": "SSSP.Primitives.buildStoredPrefixOffsets",
+      "certificates": [
+        "SSSP.Primitives.buildStoredPrefixOffsets_val",
+        "SSSP.Primitives.buildStoredPrefixOffsets_cost"
+      ]
+    },
+    {
+      "stage": "stored accepted-round certificate loop",
+      "implementation": "SSSP.Routing.runStoredCertificateLoop",
+      "certificates": [
+        "SSSP.Routing.runStoredCertificateLoop_spec"
+      ]
+    },
+    {
+      "stage": "retained sampled edge records",
+      "implementation": "SSSP.Routing.sampleStoredRecords",
+      "certificates": [
+        "SSSP.Routing.sampleStoredRecords_expectedCost"
+      ]
+    },
+    {
+      "stage": "actual raw certificate round",
+      "implementation": "SSSP.Routing.storedCertRoundRaw",
+      "certificates": [
+        "SSSP.Routing.storedCertRoundRaw_sound",
+        "SSSP.Routing.storedCertRoundRaw_successProb_ge_half",
+        "SSSP.Routing.storedCertRoundRaw_expectedCost_le"
+      ]
+    },
+    {
+      "stage": "actual accepted certificate round",
+      "implementation": "SSSP.Routing.storedCertRound",
+      "certificates": [
+        "SSSP.Routing.storedCertRound_spec"
+      ]
+    },
+    {
+      "stage": "retained integer routing stretch",
+      "implementation": "SSSP.Routing.buildStoredRoutingStretch",
+      "certificates": [
+        "SSSP.Routing.buildStoredRoutingStretch_cost"
+      ]
+    },
+    {
+      "stage": "outer integer alignment exponent",
+      "implementation": "SSSP.Outer.outerFExp",
+      "certificates": [
+        "SSSP.Outer.outerF_eq_pow"
+      ]
+    },
+    {
+      "stage": "executed MST quotient contraction",
+      "implementation": "SSSP.Primitives.QuotientGraph.contractFromEdges",
+      "certificates": [
+        "SSSP.Primitives.QuotientGraph.contractFromEdges_spec"
+      ]
+    },
+    {
+      "stage": "stored dense contraction components",
+      "implementation": "SSSP.Primitives.buildStoredFloodPartition",
+      "certificates": [
+        "SSSP.Primitives.buildStoredFloodPartition_cost"
+      ],
+      "contracts": [
+        "SSSP.Primitives.StoredFloodPartition"
+      ]
+    },
+    {
+      "stage": "copied crossing contraction edges",
+      "implementation": "SSSP.Primitives.readContractionEdges",
+      "certificates": [
+        "SSSP.Primitives.readContractionEdges_val",
+        "SSSP.Primitives.readContractionEdges_cost"
+      ]
+    },
+    {
+      "stage": "stored contraction edge array",
+      "implementation": "SSSP.Primitives.buildStoredContractionTable",
+      "certificates": [
+        "SSSP.Primitives.buildStoredContractionTable_cost"
+      ],
+      "contracts": [
+        "SSSP.Primitives.StoredContractionTable"
+      ]
+    },
+    {
+      "stage": "declared external indexed heap backend",
+      "implementation": "SSSP.Primitives.fibonacciHeapRouting",
+      "certificates": [],
+      "contracts": [
+        "SSSP.Primitives.FibonacciHeapRouting"
+      ]
+    },
+    {
+      "stage": "cached heap emptiness header",
+      "implementation": "SSSP.Primitives.KnownFibHeap.isEmpty",
+      "certificates": [
+        "SSSP.Primitives.KnownFibHeap.isEmpty_roots"
+      ]
+    },
+    {
+      "stage": "indexed heap insertion",
+      "implementation": "SSSP.Primitives.KnownFibHeap.insert",
+      "certificates": [
+        "SSSP.Primitives.KnownFibHeap.insert_entries_perm",
+        "SSSP.Primitives.KnownFibHeap.insert_amortized"
+      ]
+    },
+    {
+      "stage": "indexed heap key decrease",
+      "implementation": "SSSP.Primitives.KnownFibHeap.decreaseKey",
+      "certificates": [
+        "SSSP.Primitives.KnownFibHeap.decreaseKey_entries_perm",
+        "SSSP.Primitives.KnownFibHeap.decreaseKey_amortized"
+      ]
+    },
+    {
+      "stage": "indexed heap minimum extraction",
+      "implementation": "SSSP.Primitives.KnownFibHeap.extractMin",
+      "certificates": [
+        "SSSP.Primitives.KnownFibHeap.extractMin_spec"
+      ]
+    },
+    {
+      "stage": "declared external initializable-array backend",
+      "implementation": "SSSP.Primitives.initializableArrayRouting",
+      "certificates": [],
+      "contracts": [
+        "SSSP.Primitives.InitializableArrayRouting"
+      ]
+    },
+    {
+      "stage": "constant-time fresh best-edge array",
+      "implementation": "SSSP.Primitives.KnownInitializableArray.create",
+      "certificates": [
+        "SSSP.Primitives.KnownInitializableArray.create_cost"
+      ]
+    },
+    {
+      "stage": "counted best-edge array reads",
+      "implementation": "SSSP.Primitives.KnownInitializableArray.read",
+      "certificates": [
+        "SSSP.Primitives.growthPass_spec",
+        "SSSP.Primitives.KnownInitializableArray.read_cost"
+      ],
+      "provenance": "The reflexive value/cost helper aliases are unfolded during scan/run proof simplification. The active growthPass_spec certifies the returned values and accumulated trace; each implementation declaration remains separately required."
+    },
+    {
+      "stage": "counted best-edge array writes",
+      "implementation": "SSSP.Primitives.KnownInitializableArray.write",
+      "certificates": [
+        "SSSP.Primitives.KnownInitializableArray.get_set",
+        "SSSP.Primitives.growthPass_spec",
+        "SSSP.Primitives.KnownInitializableArray.write_cost"
+      ],
+      "provenance": "The reflexive value/cost helper aliases are unfolded during scan/run proof simplification. The active growthPass_spec certifies the returned values and accumulated trace; each implementation declaration remains separately required."
+    },
+    {
+      "stage": "counted MST endpoint reads and comparison",
+      "implementation": "SSSP.Primitives.readGrowthOtherEnd",
+      "certificates": [
+        "SSSP.Primitives.readGrowthOtherEnd_val",
+        "SSSP.Primitives.readGrowthOtherEnd_cost"
+      ]
+    },
+    {
+      "stage": "counted MST retained edge-key reads",
+      "implementation": "SSSP.Primitives.readGrowthEdgeKey",
+      "certificates": [
+        "SSSP.Primitives.growthPass_spec"
+      ],
+      "provenance": "The reflexive value/cost helper aliases are unfolded during scan/run proof simplification. The active growthPass_spec certifies the returned values and accumulated trace; each implementation declaration remains separately required."
+    },
+    {
+      "stage": "counted MST heap header and stopping comparisons",
+      "implementation": "SSSP.Primitives.readGrowthStatus",
+      "certificates": [
+        "SSSP.Primitives.readGrowthStatus_cost"
+      ]
+    },
+    {
+      "stage": "MST dispatch on returned cached heap status",
+      "implementation": "SSSP.Primitives.dispatchGrowthStatus",
+      "certificates": [
+        "SSSP.Primitives.growthPass_spec",
+        "SSSP.Primitives.dispatchGrowthStatus_cost"
+      ],
+      "provenance": "The reflexive value/cost helper aliases are unfolded during scan/run proof simplification. The active growthPass_spec certifies the returned values and accumulated trace; each implementation declaration remains separately required."
+    },
+    {
+      "stage": "counted outer alignment exponent setup",
+      "implementation": "SSSP.Outer.buildOuterFExp",
+      "certificates": [
+        "SSSP.Outer.buildOuterFExp_val",
+        "SSSP.Outer.buildOuterFExp_cost"
+      ]
+    },
+    {
+      "stage": "counted outer power-of-two scaling",
+      "implementation": "SSSP.Outer.scaleByOuterF",
+      "certificates": [
+        "SSSP.Outer.scaleByOuterF_val",
+        "SSSP.Outer.scaleByOuterF_cost_le"
+      ]
+    },
+    {
+      "stage": "binary word multiplication",
+      "implementation": "SSSP.Primitives.wordMultiply",
+      "certificates": [
+        "SSSP.Primitives.wordMultiply_val",
+        "SSSP.Primitives.wordMultiply_cost"
+      ]
+    },
+    {
+      "stage": "counted routing certificate scalar parameters",
+      "implementation": "SSSP.Routing.buildStoredCertParameters",
+      "certificates": [
+        "SSSP.Routing.buildStoredCertParameters_cost"
+      ]
+    },
+    {
+      "stage": "counted outer support-grid recursion bound",
+      "implementation": "SSSP.Outer.buildCountedOuterUniformGrid",
+      "certificates": [
+        "SSSP.Outer.buildCountedOuterUniformGrid_val",
+        "SSSP.Outer.buildCountedOuterUniformGrid_cost"
+      ]
+    },
+    {
+      "stage": "binary real scaling with adequate input-size fuel",
+      "implementation": "SSSP.Routing.scaleNatReal",
+      "certificates": [
+        "SSSP.Routing.scaleNatReal_eq_clog",
+        "SSSP.Routing.scaleNatReal_cost_le"
+      ]
+    },
+    {
+      "stage": "comparison merge sort with adequate input-size fuel",
+      "implementation": "SSSP.Routing.mergeSortComp",
+      "certificates": [
+        "SSSP.Routing.mergeSortComp_eq_clog",
+        "SSSP.Routing.mergeSortComp_cost_le"
+      ]
+    },
+    {
+      "stage": "counted band-ratio binary exponent",
+      "implementation": "SSSP.Routing.buildStoredTExponent",
+      "certificates": [
+        "SSSP.Routing.buildStoredTExponent_val",
+        "SSSP.Routing.buildStoredTExponent_cost"
+      ]
+    },
+    {
+      "stage": "retained integer sampling parameters",
+      "implementation": "SSSP.Routing.buildStoredSamplingParameters",
+      "certificates": [
+        "SSSP.Routing.buildStoredSamplingParameters_cost"
+      ]
+    },
+    {
+      "stage": "prepared random range setup",
+      "implementation": "SSSP.Primitives.buildPreparedUniformRange",
+      "certificates": [
+        "SSSP.Primitives.buildPreparedUniformRange_cost_linear"
+      ]
+    },
+    {
+      "stage": "constant-time decreasing random range cache",
+      "implementation": "SSSP.Primitives.decrementPreparedUniformRange",
+      "certificates": [
+        "SSSP.Primitives.decrementPreparedUniformRange_cost"
+      ]
+    },
+    {
+      "stage": "rejection sampling from retained range bounds",
+      "implementation": "SSSP.Primitives.preparedUniformFinLV",
+      "certificates": [
+        "SSSP.Primitives.preparedUniformFinLV_eq",
+        "SSSP.Primitives.preparedUniformFinLV_expectedCost_le"
+      ]
+    },
+    {
+      "stage": "materialized Fisher-Yates permutation",
+      "implementation": "SSSP.Routing.uniformPermutationCache",
+      "certificates": [
+        "SSSP.Routing.uniformPermutationCache_expectedCost",
+        "SSSP.Routing.uniformPermutationCache_valPMF"
+      ]
+    },
+    {
+      "stage": "counted MST growth limits",
+      "implementation": "SSSP.Primitives.buildMSTLimits",
+      "certificates": [
+        "SSSP.Primitives.buildMSTLimits_cost_linear"
+      ]
+    },
+    {
+      "stage": "counted integer power",
+      "implementation": "SSSP.Primitives.wordPower",
+      "certificates": [
+        "SSSP.Primitives.wordPower_val",
+        "SSSP.Primitives.wordPower_cost"
+      ]
+    },
+    {
+      "stage": "retained shortest-path branch parameters",
+      "implementation": "SSSP.Outer.buildStoredShortestPathCase",
+      "certificates": [
+        "SSSP.Outer.buildStoredShortestPathCase_cost_linear"
+      ]
+    },
+    {
+      "stage": "dispatch using retained branch decision",
+      "implementation": "SSSP.Outer.dispatchStoredShortestPathCases",
+      "certificates": [
+        "SSSP.Outer.dispatchStoredShortestPathCases_eq"
+      ]
+    },
+    {
+      "stage": "linear block-position routing cache",
+      "implementation": "SSSP.Primitives.buildStoredBlockRouting",
+      "certificates": [
+        "SSSP.Primitives.buildStoredBlockRouting_cost",
+        "SSSP.Primitives.blockRoutingEntry_eq",
+        "SSSP.Primitives.blockRoutingCeil_eq"
+      ]
+    },
+    {
+      "stage": "marked jump rows from retained level count",
+      "implementation": "SSSP.Primitives.buildStoredMarkedJumpRowsWithLevels",
+      "certificates": [
+        "SSSP.Primitives.buildStoredMarkedJumpRowsWithLevels_cost"
+      ]
+    },
+    {
+      "stage": "counted universal micro-table enumeration",
+      "implementation": "SSSP.Primitives.buildStoredMicroTable",
+      "certificates": [
+        "SSSP.Primitives.buildStoredMicroTable_cost"
+      ]
+    },
+    {
+      "stage": "counted universal shape-table enumeration",
+      "implementation": "SSSP.Primitives.buildStoredShapeTable",
+      "certificates": [
+        "SSSP.Primitives.buildStoredShapeTable_cost"
+      ]
+    },
+    {
+      "stage": "Euler block minima from retained block count",
+      "implementation": "SSSP.Primitives.buildStoredBlockMinimaWithCount",
+      "certificates": [
+        "SSSP.Primitives.buildStoredBlockMinimaWithCount_cost"
+      ]
+    },
+    {
+      "stage": "stored LCA construction with physical block routing",
+      "implementation": "SSSP.Primitives.buildStoredLCA",
+      "certificates": [
+        "SSSP.Primitives.buildStoredLCA_cost_le"
+      ]
+    },
+    {
+      "stage": "stored level-ancestor construction with retained jump levels",
+      "implementation": "SSSP.Primitives.buildStoredLA",
+      "certificates": [
+        "SSSP.Primitives.buildStoredLA_cost_le"
+      ]
+    },
+    {
+      "stage": "LCA query using retained position metadata",
+      "implementation": "SSSP.Primitives.queryLCA",
+      "certificates": [
+        "SSSP.Primitives.queryLCA_val",
+        "SSSP.Primitives.queryLCA_cost_le"
+      ]
+    }
+  ]
+}

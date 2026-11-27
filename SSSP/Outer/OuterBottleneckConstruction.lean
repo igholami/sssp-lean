@@ -5,6 +5,7 @@ import SSSP.Outer.QuotientConstruction
 import SSSP.Outer.CertifiedQuotient
 import SSSP.Outer.MacroSeedConstruction
 import SSSP.Outer.IndexedSeedConstruction
+import SSSP.Outer.MaxTableConstruction
 
 set_option autoImplicit false
 namespace SSSP.Outer
@@ -154,7 +155,7 @@ theorem buildOuterIncomingValues_cost :
     Comp.bind_cost' _ _
   have hc1 := Comp.bind_cost' seeds
     (fun seed => propagateDAGMin Q (builtOuterQuotient_isDAG D cert hmst) seed)
-  have hs : seeds.cost ≤ Q.k + 18 * PG.m := buildMacroSeeds_cost P.isMacro PG.u PG.v block PG.w
+  have hs : seeds.cost ≤ Q.k + 28 * PG.m+1 := buildMacroSeeds_cost P.isMacro PG.u PG.v block PG.w
   have hp := propagateDAGMin_cost Q (builtOuterQuotient_isDAG D cert hmst) seeds.val
   have hg := buildOuterQuotient_cost D cert hmst false
   have hk : Q.k ≤ 6 * G.n := augNumBlocks_le D cert hmst
@@ -221,8 +222,8 @@ theorem buildOuterOutgoingSeeds_correct (B : Fin (augNumBlocks D cert hmst))
 
  theorem buildOuterOutgoingSeeds_cost :
     (buildOuterOutgoingSeeds D cert hmst).cost ≤
-      G.n + 18 * (outerPrunedGraph D cert hmst).m + augNumBlocks D cert hmst +
-        8 * Fintype.card (AugState D cert hmst) := by
+      G.n + 28 * (outerPrunedGraph D cert hmst).m + augNumBlocks D cert hmst +
+        13 * Fintype.card (AugState D cert hmst)+2 := by
   unfold buildOuterOutgoingSeeds
   simp only [Comp.bind_cost']
   have hp := buildMacroSeeds_cost (outerRadialParams D cert hmst).isMacro
@@ -240,7 +241,7 @@ theorem buildOuterOutgoingSeeds_correct (B : Fin (augNumBlocks D cert hmst))
   change (buildMacroSeeds (outerRadialParams D cert hmst).isMacro
     (outerPrunedGraph D cert hmst).u (outerPrunedGraph D cert hmst).v
     (fun x => x) (outerPrunedGraph D cert hmst).w).cost ≤
-      G.n + 18 * (outerPrunedGraph D cert hmst).m at hp
+      G.n + 28 * (outerPrunedGraph D cert hmst).m+1 at hp
   omega
 
 /-- The actual reverse quotient graph and reverse minimum sweep compute outgoing values. -/
@@ -302,41 +303,10 @@ noncomputable def buildOuterOutgoingValues :
   have hstates := card_augState_le D cert hmst
   have harcs := outerArcList_length_le D cert hmst
   have hn : 1 ≤ G.n := G.n_pos
-  change seeds.cost ≤ G.n + 18 * (outerPrunedGraph D cert hmst).m + Q.k +
-    8 * Fintype.card (AugState D cert hmst) at hs
+  change seeds.cost ≤ G.n + 28 * (outerPrunedGraph D cert hmst).m + Q.k +
+    13 * Fintype.card (AugState D cert hmst)+2 at hs
   change (buildOuterQuotient D cert hmst true).cost ≤ Q.k + 9 * (outerArcList D cert hmst).length at hg
   omega
-
-noncomputable def buildMaxTableAux {n : ℕ} (a b0 : Fin n → WithTop ℝ) :
-    List (Fin n) → Comp (Fin n → WithTop ℝ)
-  | [] => Comp.emitN .arrayWrite n (fun _ => ⊤)
-  | x :: xs =>
-      Comp.bind (buildMaxTableAux a b0 xs) fun table =>
-      Comp.bind (Comp.emit .arrayRead (a x)) fun ax =>
-      Comp.bind (Comp.emit .arrayRead (b0 x)) fun bx =>
-      Comp.bind (compWithTopMax ax bx) fun value =>
-        Comp.emit .arrayWrite (Function.update table x value)
-
- theorem buildMaxTableAux_val {n : ℕ} (a b0 : Fin n → WithTop ℝ)
-    (xs : List (Fin n)) (y : Fin n) :
-    (buildMaxTableAux a b0 xs).val y = if y ∈ xs then max (a y) (b0 y) else ⊤ := by
-  induction xs with
-  | nil => simp [buildMaxTableAux, Comp.emitN_val]
-  | cons x xs ih =>
-    simp only [buildMaxTableAux, Comp.bind_val', Comp.emit_val, compWithTopMax_val]
-    by_cases he : y = x
-    · subst y; simp only [Function.update_self, List.mem_cons_self, ↓reduceIte]
-    · rw [Function.update_of_ne he, ih]
-      simp only [List.mem_cons, he, false_or]
-
- theorem buildMaxTableAux_cost {n : ℕ} (a b0 : Fin n → WithTop ℝ) (xs : List (Fin n)) :
-    (buildMaxTableAux a b0 xs).cost = n + 6 * xs.length := by
-  induction xs with
-  | nil => simp [buildMaxTableAux]
-  | cons x xs ih =>
-    simp only [buildMaxTableAux, Comp.bind_cost', Comp.emit_cost, Comp.emit_val,
-      compWithTopMax_cost, ih, List.length_cons]
-    omega
 
 structure OuterBaseValues where
   incoming : AugState D cert hmst → WithTop ℝ
@@ -357,18 +327,6 @@ noncomputable def certifiedOuterOutgoingValues :
       ∀ z, f (augBlockOf D cert hmst z) = augO_0 D cert hmst z} :=
   ⟨⟨(buildOuterOutgoingValues D cert hmst).val, buildOuterOutgoingValues_correct D cert hmst⟩,
     (buildOuterOutgoingValues D cert hmst).trace⟩
-
-noncomputable def buildCertifiedMaxTable {n : ℕ} (a b0 : Fin n → WithTop ℝ) :
-    Comp {f : Fin n → WithTop ℝ // ∀ i, f i = max (a i) (b0 i)} :=
-  ⟨⟨(buildMaxTableAux a b0 (List.finRange n)).val, by
-    intro i; rw [buildMaxTableAux_val]; simp only [List.mem_finRange, ↓reduceIte]⟩,
-    (buildMaxTableAux a b0 (List.finRange n)).trace⟩
-
-theorem buildCertifiedMaxTable_cost {n : ℕ} (a b0 : Fin n → WithTop ℝ) :
-    (buildCertifiedMaxTable a b0).cost = 7 * n := by
-  change (buildMaxTableAux a b0 (List.finRange n)).cost = _
-  rw [buildMaxTableAux_cost, List.length_finRange]
-  omega
 
 /-- Consume the two actual sweep tables and compute `B0` by pointwise real maxima. -/
 noncomputable def buildOuterBaseValues : Comp (OuterBaseValues D cert hmst) :=

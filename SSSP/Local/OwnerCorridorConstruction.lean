@@ -886,6 +886,52 @@ theorem corridorSweep_cutset_correct (G : PosGraph) (T : SpanningTree G.toMultig
   · rintro ⟨v,_,hv⟩; exact ⟨v,hv⟩
   · rintro ⟨v,hv⟩; exact ⟨v,hcover v,hv⟩
 
+theorem corridorSweep_maximum_spec (G : PosGraph) (T : SpanningTree G.toMultigraph)
+    (b : ℕ) (r : Fin G.n) (hr : r ∈ pivotSetA G T b)
+    (parent : Fin G.n → Option (Fin G.n)) (edge : Fin G.n → Option (Fin G.m))
+    (pivot : Fin G.n → Bool) (hp : parent = treeParent T r)
+    (he : edge = treeParentEdge T r) (hv : pivot = fun z => decide (z ∈ pivotSetA G T b))
+    (order : ParentOrder parent) (initial : CorridorSweepState G.n G.m)
+    (hcuts : initial.cuts = []) :
+    (corridorSweep G.toMultigraph parent edge pivot order.vertices initial).val.maximum =
+      corridorMaximumSpec G T r pivot := by
+  subst parent edge pivot
+  let pivot := fun z => decide (z ∈ pivotSetA G T b)
+  let target := corridorMaximumSpec G T r pivot
+  have hroot : ∀ z, treeParent T r z = none → pivot z = true := by
+    intro z hz
+    have hzr := (treeParent_eq_none_iff T r z).mp hz
+    simp [pivot,hzr,hr]
+  have hrec : ∀ v, target v = match treeParent T r v with
+      | none => none
+      | some p => if pivot v then none else
+          (extendCorridorMaximum G.toMultigraph (treeParentEdge T r v) (target p)).val := by
+    intro v
+    cases hparent : treeParent T r v with
+    | none => exact corridorMaximumSpec_marked G T r pivot v (hroot v hparent)
+    | some p =>
+      by_cases hmark : pivot v = true
+      · simp only [hmark,↓reduceIte]
+        exact corridorMaximumSpec_marked G T r pivot v hmark
+      · simp only [hmark,↓reduceIte]
+        exact corridorMaximumSpec_parent G T r pivot hroot v p hparent hmark
+  have hnd := order.perm.symm.nodup (List.nodup_finRange G.n)
+  have hsort : order.vertices.Pairwise fun u v =>
+      order.vertices.idxOf u < order.vertices.idxOf v := by
+    apply List.pairwise_iff_getElem.mpr
+    intro i j hi hj hij
+    simpa only [hnd.idxOf_getElem i hi,hnd.idxOf_getElem j hj] using hij
+  have hcover : ∀ v, v ∈ order.vertices := fun v => order.perm.mem_iff.mpr (List.mem_finRange v)
+  have hf := corridorSweep_maximum_cuts_correct G.toMultigraph (treeParent T r)
+    (treeParentEdge T r) pivot target (fun v => by
+      cases hp : treeParent T r v with
+      | none => simpa only [hp] using hrec v
+      | some p =>
+        by_cases hm : pivot v = true <;> simpa only [hp,hm,↓reduceIte] using hrec v)
+    (fun v => order.vertices.idxOf v)
+    order.before order.vertices hsort initial (fun v hv => False.elim (hv (hcover v)))
+  exact hf.1
+
 theorem corridorSweepStep_cuts_length (G : Multigraph)
     (parent : Fin G.n → Option (Fin G.n)) (edge : Fin G.n → Option (Fin G.m))
     (pivot : Fin G.n → Bool) (v : Fin G.n) (st : CorridorSweepState G.n G.m) :
@@ -921,6 +967,12 @@ structure OwnerCorridorData (G : PosGraph) (T : SpanningTree G.toMultigraph) (b 
   cuts : List (Fin G.m)
   cuts_spec : cuts.toFinset = cutEdgeSet G T (pivotSetA G T b)
   cuts_length : cuts.length ≤ G.n
+  /-- Retained outputs of the actual corridor sweep, used when compressing pivots. -/
+  nearest : Fin G.n → Fin G.n
+  maximum : Fin G.n → Option (Fin G.m)
+  nearest_spec : nearest = nearestMarkedAncestor rooted.forest pivot
+  maximum_spec : maximum = corridorMaximumSpec G T root pivot
+  root_pivot : root ∈ pivotSetA G T b
 
 noncomputable def buildOwnerCorridors (G : PosGraph)
     (T : SpanningTree G.toMultigraph) (b : ℕ) : Comp (OwnerCorridorData G T b) := by
@@ -960,7 +1012,28 @@ noncomputable def buildOwnerCorridors (G : PosGraph)
     simpa only [List.length_finRange] using order.val.perm.length_eq
   change result.val.cuts.length ≤ 0 + order.val.vertices.length at hlen
   have hbound : result.val.cuts.length ≤ G.n := by omega
-  exact { val := ⟨r,rooted.val,pivots.val.1,pivots.val.2,result.val.cuts,hf,hbound⟩
+  have hroot : ∀ v, rooted.val.forest.parent v = none → pivots.val.1 v = true := by
+    intro v hv
+    rw [hp] at hv
+    have he := (treeParent_eq_none_iff T r v).mp hv
+    apply (pivots.val.2 v).mpr
+    simpa only [he] using hr
+  have hnd := order.val.perm.symm.nodup (List.nodup_finRange G.n)
+  have hsort : order.val.vertices.Pairwise fun u v =>
+      order.val.vertices.idxOf u < order.val.vertices.idxOf v := by
+    apply List.pairwise_iff_getElem.mpr
+    intro i j hi hj hij
+    simpa only [hnd.idxOf_getElem i hi,hnd.idxOf_getElem j hj] using hij
+  have hnearest : result.val.nearest = nearestMarkedAncestor rooted.val.forest pivots.val.1 := by
+    apply corridorSweep_nearest_correct G.toMultigraph rooted.val.forest rooted.val.edge
+      pivots.val.1 hroot (fun v => order.val.vertices.idxOf v) order.val.before
+      order.val.vertices hsort initial.val
+    intro v hv
+    exact False.elim (hv (order.val.perm.mem_iff.mpr (List.mem_finRange v)))
+  have hmaximum : result.val.maximum = corridorMaximumSpec G T r pivots.val.1 :=
+    corridorSweep_maximum_spec G T b r hr rooted.val.forest.parent rooted.val.edge
+      pivots.val.1 hp rooted.val.edge_eq hpivot order.val initial.val rfl
+  exact { val := ⟨r,rooted.val,pivots.val.1,pivots.val.2,result.val.cuts,hf,hbound,result.val.nearest,result.val.maximum,hnearest,hmaximum,hr⟩
           trace := selected.trace ++ rootRun.trace ++ pivots.trace ++ rooted.trace ++
             order.trace ++ initial.trace ++ result.trace }
 

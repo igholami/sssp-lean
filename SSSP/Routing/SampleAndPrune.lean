@@ -1,4 +1,5 @@
 import SSSP.Routing.PivotDedup
+import SSSP.Routing.StoredCertParameters
 import SSSP.Routing.SampleEstimator
 import SSSP.Routing.CriticalEdges
 import Mathlib.Data.Finset.Powerset
@@ -17,6 +18,7 @@ Formalizes:
 -/
 
 set_option autoImplicit false
+set_option maxRecDepth 10000
 
 namespace SSSP.Routing
 
@@ -265,7 +267,7 @@ private theorem sampleEdgesLV_spec (G : PivotGraph) (U : List (Fin G.M))
       S.E ⊆ U_E ∧ S.E.card = k ∧ S.w = simpleEdgeWeight G U) ∧
     LVComp.pmfMap (fun S : SampleGraph G.t => S.E) (valPMF (sampleEdgesLV G U hSimple k hk)) =
       uniformPowersetCardPMF U_E k (by rw [hcard]; exact hk) ∧
-    LVComp.expectedCost (sampleEdgesLV G U hSimple k hk) ≤ 11 * (U.length : ENNReal) := by
+    LVComp.expectedCost (sampleEdgesLV G U hSimple k hk) ≤ 19 * (U.length : ENNReal) := by
   set U_E : Finset (Sym2 (Fin G.t)) := (U.map fun e => s(G.u e, G.v e)).toFinset
   have hcard : U_E.card = U.length := by
     rw [List.toFinset_card_of_nodup hSimple, List.length_map]
@@ -389,13 +391,13 @@ private theorem sampleEdgesLV_spec (G : PivotGraph) (U : List (Fin G.M))
         LVComp.expectedCost (LVComp.ofComp (Comp.emitN .arrayRead k S)) = (k : ENNReal) :=
       fun _ => by simp [LVComp.ofComp_expectedCost]
     simp_rw [hof, ENNReal.tsum_mul_right, PMF.tsum_coe, one_mul]
-    have h1 : LVComp.expectedCost (uniformPerm U.length) ≤ 10 * (U.length : ENNReal) :=
+    have h1 : LVComp.expectedCost (uniformPerm U.length) ≤ 18 * (U.length : ENNReal) :=
       (uniformPerm_expectedCost_le U.length).trans
         (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
     have hk_enn : (k : ENNReal) ≤ (U.length : ENNReal) := by exact_mod_cast hk
     calc LVComp.expectedCost (uniformPerm U.length) + (k : ENNReal)
-        ≤ 10 * (U.length : ENNReal) + (U.length : ENNReal) := add_le_add h1 hk_enn
-      _ = 11 * (U.length : ENNReal) := by ring
+        ≤ 18 * (U.length : ENNReal) + (U.length : ENNReal) := add_le_add h1 hk_enn
+      _ = 19 * (U.length : ENNReal) := by ring
 
 /-! ## Section 4: Median Pruning (`findMinFeasible`) -/
 
@@ -461,7 +463,7 @@ private theorem findMinFeasibleAux_spec (pExp : ℕ) (Z : ℝ) :
         a ∈ ws ∧ Z ≤ (2 : ℝ) ^ pExp * a ∧ ∀ w ∈ ws, Z ≤ (2 : ℝ) ^ pExp * w → a ≤ w) ∧
       (findMinFeasibleAux pExp Z fuel ws).cost ≤
         if ws.length = 0 then 0
-        else 1016 * ws.length + (Nat.log 2 ws.length + 1) * (pExp + 3) := by
+        else 1016 * ws.length + (Nat.log 2 ws.length + 1) * (5*pExp + 5) := by
   intro fuel
   induction fuel with
   | zero =>
@@ -510,13 +512,13 @@ private theorem findMinFeasibleAux_spec (pExp : ℕ) (Z : ℝ) :
       have hpow_smono : ∀ a b : ℝ, a < b → (2 : ℝ) ^ pExp * a < (2 : ℝ) ^ pExp * b :=
         fun a b hab => mul_lt_mul_of_pos_left hab h2p_pos
       have hcost_step : ∀ (sub : List ℝ), sub.length ≤ r →
-          500 * ws.length + pExp + 1 + 6 * ws.length +
-            (if sub.length = 0 then 0 else 1016 * sub.length + (Nat.log 2 sub.length + 1) * (pExp + 3)) ≤
-          1016 * ws.length + (Nat.log 2 ws.length + 1) * (pExp + 3) := by
+          500 * ws.length + 5*pExp + 3 + 6 * ws.length +
+            (if sub.length = 0 then 0 else 1016 * sub.length + (Nat.log 2 sub.length + 1) * (5*pExp + 5)) ≤
+          1016 * ws.length + (Nat.log 2 ws.length + 1) * (5*pExp + 5) := by
         intro sub hsub
         by_cases hs0 : sub.length = 0
         · rw [if_pos hs0]
-          have : 1 * (pExp + 3) ≤ (Nat.log 2 ws.length + 1) * (pExp + 3) :=
+          have : 1 * (5*pExp + 5) ≤ (Nat.log 2 ws.length + 1) * (5*pExp + 5) :=
             Nat.mul_le_mul_right _ (by omega)
           omega
         · rw [if_neg hs0]
@@ -527,9 +529,9 @@ private theorem findMinFeasibleAux_spec (pExp : ℕ) (Z : ℝ) :
             have h2 : Nat.log 2 (ws.length / 2) + 1 = Nat.log 2 ws.length :=
               (Nat.log_of_one_lt_of_le (by norm_num) hws2).symm
             omega
-          have hmul_log : (Nat.log 2 sub.length + 1) * (pExp + 3) + (pExp + 3) ≤
-              (Nat.log 2 ws.length + 1) * (pExp + 3) := by
-            have : (Nat.log 2 sub.length + 2) * (pExp + 3) ≤ (Nat.log 2 ws.length + 1) * (pExp + 3) :=
+          have hmul_log : (Nat.log 2 sub.length + 1) * (5*pExp + 5) + (5*pExp + 5) ≤
+              (Nat.log 2 ws.length + 1) * (5*pExp + 5) := by
+            have : (Nat.log 2 sub.length + 2) * (5*pExp + 5) ≤ (Nat.log 2 ws.length + 1) * (5*pExp + 5) :=
               Nat.mul_le_mul_right _ (by omega)
             linarith
           have hlin : 1016 * sub.length ≤ 508 * ws.length := by omega
@@ -544,12 +546,12 @@ private theorem findMinFeasibleAux_spec (pExp : ℕ) (Z : ℝ) :
         else findMinFeasibleAux pExp Z fuel gt).val
         (res = none ↔ ∀ w ∈ ws, (2 : ℝ) ^ pExp * w < Z) ∧
         (∀ a : ℝ, res = some a → a ∈ ws ∧ Z ≤ (2 : ℝ) ^ pExp * a ∧ ∀ w ∈ ws, Z ≤ (2 : ℝ) ^ pExp * w → a ≤ w) ∧
-        (bfprtSelect ws r hr).cost + (pExp + (1 + ((partition3Comp m ws).cost +
+        (bfprtSelect ws r hr).cost + (5*pExp+2 + (1 + ((partition3Comp m ws).cost +
           (if (Comp.realLe Z ((2 : ℝ) ^ pExp * m)).val = true then
             Comp.bind (findMinFeasibleAux pExp Z fuel lt) fun aOpt =>
               match aOpt with | some a' => Comp.pure (some a') | none => Comp.pure (some m)
           else findMinFeasibleAux pExp Z fuel gt).cost))) ≤
-          if ws.length = 0 then 0 else 1016 * ws.length + (Nat.log 2 ws.length + 1) * (pExp + 3))
+          if ws.length = 0 then 0 else 1016 * ws.length + (Nat.log 2 ws.length + 1) * (5*pExp + 5))
       dsimp only
       have hrealLe_eq : (Comp.realLe Z ((2 : ℝ) ^ pExp * m)).val = decide (Z ≤ (2 : ℝ) ^ pExp * m) := rfl
       rw [hrealLe_eq]
@@ -618,7 +620,7 @@ theorem findMinFeasible_spec (pExp : ℕ) (Z : ℝ) (ws : List ℝ) :
       a ∈ ws ∧ Z ≤ (2 : ℝ) ^ pExp * a ∧ ∀ w ∈ ws, Z ≤ (2 : ℝ) ^ pExp * w → a ≤ w) ∧
     (findMinFeasible pExp Z ws).cost ≤
       if ws.length = 0 then 0
-      else 1016 * ws.length + (Nat.log 2 ws.length + 1) * (pExp + 3) :=
+      else 1016 * ws.length + (Nat.log 2 ws.length + 1) * (5*pExp + 5) :=
   findMinFeasibleAux_spec pExp Z ws.length ws (le_refl _)
 
 /-! ## Section 5: Grouping by Table Index & Single Certificate Round -/
@@ -899,6 +901,36 @@ private noncomputable def processGroups (G : PivotGraph) (table : List ℝ) :
           Comp.bind (Comp.emit .arrayWrite (recW ++ [aStar])) fun recW' =>
             processGroups G table rest qr.1 qr.2 recW'
 
+private noncomputable def processGroupsCached (G : PivotGraph) (table : List ℝ) (exponent : ℕ) :
+    List (Fin table.length × List (Fin G.M)) →
+    (Fin G.M → ℕ) → List (Fin G.M) → List ℝ →
+    Comp ((Fin G.M → ℕ) × List (Fin G.M) × List ℝ)
+  | [], assign, rem, recW => Comp.pure (assign, rem, recW)
+  | (idx, es) :: rest, assign, rem, recW =>
+    let Z := table[idx.val]'idx.isLt
+    Comp.bind (findMinFeasible exponent Z (es.map G.a)) fun aOpt =>
+      match aOpt with
+      | none =>
+        Comp.bind (Comp.emitN .arrayWrite es.length (es ++ rem)) fun rem' =>
+          processGroupsCached G table exponent rest assign rem' recW
+      | some aStar =>
+        let pos := recW.length
+        Comp.bind (filterQualGroup G aStar pos es assign rem) fun qr =>
+          Comp.bind (Comp.emit .arrayWrite (recW ++ [aStar])) fun recW' =>
+            processGroupsCached G table exponent rest qr.1 qr.2 recW'
+
+private theorem processGroupsCached_eq (G : PivotGraph) (table : List ℝ)
+    (gs : List (Fin table.length × List (Fin G.M)))
+    (assign : Fin G.M → ℕ) (rem : List (Fin G.M)) (recW : List ℝ) :
+    processGroupsCached G table (certPExp G) gs assign rem recW =
+      processGroups G table gs assign rem recW := by
+  induction gs generalizing assign rem recW with
+  | nil => rfl
+  | cons head rest ih =>
+      rcases head with ⟨idx,es⟩
+      simp only [processGroupsCached,processGroups]
+      simp_rw [ih]
+
 private theorem processGroups_spec (G : PivotGraph) (table : List ℝ) (hmaxLog : ℕ) :
     ∀ (gs : List (Fin table.length × List (Fin G.M)))
       (assign : Fin G.M → ℕ) (rem : List (Fin G.M)) (recW : List ℝ),
@@ -925,7 +957,7 @@ private theorem processGroups_spec (G : PivotGraph) (table : List ℝ) (hmaxLog 
         e ∈ rem ∨
         ∃ g ∈ gs, e ∈ g.2 ∧ certP G * G.a e < table[g.1.val]'g.1.isLt) ∧
       (processGroups G table gs assign rem recW).cost ≤
-        1018 * (gs.map fun g => g.2.length).sum + gs.length * (hmaxLog * (certPExp G + 3) + 1) := by
+        1018 * (gs.map fun g => g.2.length).sum + gs.length * (hmaxLog * (5*certPExp G + 5) + 1) := by
   intro gs
   induction gs with
   | nil =>
@@ -945,7 +977,7 @@ private theorem processGroups_spec (G : PivotGraph) (table : List ℝ) (hmaxLog 
       fun g hg => hlog g (List.mem_cons_of_mem _ hg)
     have hfm := findMinFeasible_spec (certPExp G) (table[idx.val]'idx.isLt) (es.map G.a)
     have hfm_cost : (findMinFeasible (certPExp G) (table[idx.val]'idx.isLt) (es.map G.a)).cost ≤
-        1016 * es.length + hmaxLog * (certPExp G + 3) := by
+        1016 * es.length + hmaxLog * (5*certPExp G + 5) := by
       have hc := hfm.2.2
       rw [List.length_map] at hc
       by_cases h0 : es.length = 0
@@ -953,10 +985,10 @@ private theorem processGroups_spec (G : PivotGraph) (table : List ℝ) (hmaxLog 
       · rw [if_neg h0] at hc
         rcases hlog_hd with h0' | hle
         · exact absurd h0' h0
-        · have hm := Nat.mul_le_mul_right (certPExp G + 3) hle
+        · have hm := Nat.mul_le_mul_right (5*certPExp G + 5) hle
           omega
-    have hcost_eq : ((idx, es) :: rest).length * (hmaxLog * (certPExp G + 3) + 1) =
-        rest.length * (hmaxLog * (certPExp G + 3) + 1) + (hmaxLog * (certPExp G + 3) + 1) := by
+    have hcost_eq : ((idx, es) :: rest).length * (hmaxLog * (5*certPExp G + 5) + 1) =
+        rest.length * (hmaxLog * (5*certPExp G + 5) + 1) + (hmaxLog * (5*certPExp G + 5) + 1) := by
       simp only [List.length_cons]; ring
     have hsum_eq : (((idx, es) :: rest).map fun g => g.2.length).sum =
         es.length + (rest.map fun g => g.2.length).sum := rfl
@@ -1209,17 +1241,17 @@ private structure RoundOut (G : PivotGraph) (U : List (Fin G.M)) where
 /-- Deterministic post-processing of `estimateSample` output in one round of Algorithm 4:
 groups connected edges by table index via `countingSort`, runs median pruning on each group,
 and accepts iff at least half of `U` qualifies (`2 * remaining.length ≤ U.length`). -/
-private noncomputable def qualifyByGroups (G : PivotGraph) (U : List (Fin G.M))
+private noncomputable def qualifyByGroupsReference (G : PivotGraph) (U : List (Fin G.M))
     (out : EstimateOutput U.length) : Comp ((Fin G.M → ℕ) × List (Fin G.M) × List ℝ) :=
   Comp.bind (splitAnsAux U out.ans (List.finRange U.length) [] []) fun sc =>
   Comp.bind (countingSort out.table.length Prod.fst sc.2) fun sortedConn =>
   Comp.bind (splitGroupsAux sortedConn none []) fun gs =>
     processGroups G out.table gs (fun _ => 0) sc.1 []
 
-private theorem qualifyByGroups_spec (G : PivotGraph) (U : List (Fin G.M))
+private theorem qualifyByGroupsReference_spec (G : PivotGraph) (U : List (Fin G.M))
     (hSimple : SimpleEdgeList G U) (out : EstimateOutput U.length)
     (htbl_len : out.table.length ≤ 1120 * G.t * uParam G.t) :
-    let res := (qualifyByGroups G U out).val
+    let res := (qualifyByGroupsReference G U out).val
     res.2.1.Nodup ∧
     (∀ e ∈ res.2.1, e ∈ U) ∧
     res.2.2.length ≤ out.table.length ∧
@@ -1234,8 +1266,8 @@ private theorem qualifyByGroups_spec (G : PivotGraph) (U : List (Fin G.M))
       let e := U[i.val]'i.isLt
       e ∈ res.2.1 →
       out.ans i = none ∨ certP G * G.a e < out.boundOf i) ∧
-    (qualifyByGroups G U out).cost ≤
-      1030 * U.length + 75000 * G.t * (uParam G.t) ^ 3 := by
+    (qualifyByGroupsReference G U out).cost ≤
+      1030 * U.length + 301000 * G.t * (uParam G.t) ^ 3 := by
   dsimp only
   let scComp := splitAnsAux U out.ans (List.finRange U.length) [] []
   let sc := scComp.val
@@ -1364,11 +1396,11 @@ private theorem qualifyByGroups_spec (G : PivotGraph) (U : List (Fin G.M))
       omega
   have hpg := processGroups_spec G out.table (2 * uParam G.t) gs (fun _ => 0) sc.1 []
     hsc.1 hgs_nd_all.1 hgs_rem0 hgs_nd_all.2 hmaxLog
-  have hpg_len : (qualifyByGroups G U out).val.2.2.length ≤ out.table.length := by
-    have h1 : (qualifyByGroups G U out).val.2.2.length ≤ [].length + gs.length := hpg.2.1
+  have hpg_len : (qualifyByGroupsReference G U out).val.2.2.length ≤ out.table.length := by
+    have h1 : (qualifyByGroupsReference G U out).val.2.2.length ≤ [].length + gs.length := hpg.2.1
     simp only [List.length_nil, zero_add] at h1
     exact h1.trans hgs_len
-  unfold qualifyByGroups
+  unfold qualifyByGroupsReference
   simp only [Comp.bind_val', Comp.bind_cost']
   refine ⟨hpg.2.2.2.2.1, fun e he => ?_, hpg_len, fun i => ?_, fun i he => ?_, ?_⟩
   · rcases hpg.2.2.2.2.2.2.2.1 e he with hrm | ⟨g, hg, heg, _⟩
@@ -1427,19 +1459,19 @@ private theorem qualifyByGroups_spec (G : PivotGraph) (U : List (Fin G.M))
     have hc4 := hpg.2.2.2.2.2.2.2.2
     rw [hgs_sum] at hc4
     have hu1 : 1 ≤ uParam G.t := Nat.clog_pos (by norm_num) (by omega)
-    have hpexp_le : certPExp G + 3 ≤ 28 * uParam G.t := by have := certPExp_le G; omega
-    have hterm_log : 2 * uParam G.t * (certPExp G + 3) + 1 ≤ 57 * (uParam G.t) ^ 2 := by
-      have h1 : 2 * uParam G.t * (certPExp G + 3) ≤ 2 * uParam G.t * (28 * uParam G.t) :=
+    have hpexp_le : 5*certPExp G + 5 ≤ 130 * uParam G.t := by have := certPExp_le G; omega
+    have hterm_log : 2 * uParam G.t * (5*certPExp G + 5) + 1 ≤ 261 * (uParam G.t) ^ 2 := by
+      have h1 : 2 * uParam G.t * (5*certPExp G + 5) ≤ 2 * uParam G.t * (130 * uParam G.t) :=
         Nat.mul_le_mul_left _ hpexp_le
-      have h2 : 2 * uParam G.t * (28 * uParam G.t) = 56 * (uParam G.t) ^ 2 := by ring
+      have h2 : 2 * uParam G.t * (130 * uParam G.t) = 260 * (uParam G.t) ^ 2 := by ring
       have h3 : 1 ≤ (uParam G.t) ^ 2 := by nlinarith
       omega
-    have hgs_term : gs.length * (2 * uParam G.t * (certPExp G + 3) + 1) ≤
-        63840 * (G.t * (uParam G.t) ^ 3) := by
-      calc gs.length * (2 * uParam G.t * (certPExp G + 3) + 1)
-          ≤ (1120 * G.t * uParam G.t) * (57 * (uParam G.t) ^ 2) :=
+    have hgs_term : gs.length * (2 * uParam G.t * (5*certPExp G + 5) + 1) ≤
+        292320 * (G.t * (uParam G.t) ^ 3) := by
+      calc gs.length * (2 * uParam G.t * (5*certPExp G + 5) + 1)
+          ≤ (1120 * G.t * uParam G.t) * (261 * (uParam G.t) ^ 2) :=
             Nat.mul_le_mul (hgs_len.trans htbl_len) hterm_log
-        _ = 63840 * (G.t * (uParam G.t) ^ 3) := by ring
+        _ = 292320 * (G.t * (uParam G.t) ^ 3) := by ring
     have htbl_term : 7 * out.table.length ≤ 7840 * (G.t * (uParam G.t) ^ 3) := by
       have hu3 : uParam G.t ≤ (uParam G.t) ^ 3 := by
         calc uParam G.t = uParam G.t * 1 := (mul_one _).symm
@@ -1448,9 +1480,88 @@ private theorem qualifyByGroups_spec (G : PivotGraph) (U : List (Fin G.M))
       calc 7 * out.table.length ≤ 7 * (1120 * G.t * uParam G.t) := Nat.mul_le_mul_left 7 htbl_len
         _ = 7840 * (G.t * uParam G.t) := by ring
         _ ≤ 7840 * (G.t * (uParam G.t) ^ 3) := Nat.mul_le_mul_left 7840 (Nat.mul_le_mul_left G.t hu3)
-    have hmul_u3 : 75000 * G.t * (uParam G.t) ^ 3 = 75000 * (G.t * (uParam G.t) ^ 3) := by ring
+    have hmul_u3 : 301000 * G.t * (uParam G.t) ^ 3 = 301000 * (G.t * (uParam G.t) ^ 3) := by ring
     change scComp.cost + (csComp.cost + (sgComp.cost + (processGroups G out.table gs (fun _ => 0) sc.1 []).cost)) ≤ _
     omega
+
+
+/-- Compute the stretch exponent once, and retain it throughout all group pruning. -/
+private noncomputable def qualifyByGroups (G : PivotGraph) (U : List (Fin G.M))
+    (out : EstimateOutput U.length) : Comp ((Fin G.M → ℕ) × List (Fin G.M) × List ℝ) :=
+  let parameters : Comp (StoredCertParameters G) :=
+    if empty : G.t=0 then Comp.pure {
+      u := 1
+      u_eq := by rw [uParam,empty]; decide
+      exponent := 14
+      exponent_eq := by unfold certPExp g uParam; rw [empty]; decide }
+    else buildStoredCertParameters G
+  Comp.bind parameters fun cached =>
+  Comp.bind (splitAnsAux U out.ans (List.finRange U.length) [] []) fun sc =>
+  Comp.bind (countingSort out.table.length Prod.fst sc.2) fun sortedConn =>
+  Comp.bind (splitGroupsAux sortedConn none []) fun gs =>
+    processGroupsCached G out.table cached.exponent gs (fun _ => 0) sc.1 []
+
+private theorem qualifyByGroups_val_cost (G : PivotGraph) (U : List (Fin G.M))
+    (out : EstimateOutput U.length) :
+    (qualifyByGroups G U out).val = (qualifyByGroupsReference G U out).val ∧
+    (qualifyByGroups G U out).cost ≤ (qualifyByGroupsReference G U out).cost+
+      400*G.t*(uParam G.t)^3 := by
+  have cached_eq : ∀ cached : StoredCertParameters G,
+      (Comp.bind (splitAnsAux U out.ans (List.finRange U.length) [] []) fun sc =>
+       Comp.bind (countingSort out.table.length Prod.fst sc.2) fun sortedConn =>
+       Comp.bind (splitGroupsAux sortedConn none []) fun gs =>
+       processGroupsCached G out.table cached.exponent gs (fun _ => 0) sc.1 []) =
+       qualifyByGroupsReference G U out := by
+    intro cached
+    rw [cached.exponent_eq]
+    simp_rw [processGroupsCached_eq]
+    rfl
+  unfold qualifyByGroups
+  simp_rw [cached_eq]
+  simp only [Comp.bind_val',Comp.bind_cost']
+  constructor
+  · trivial
+  · split_ifs with empty
+    · simp only [Comp.pure_cost]; omega
+    · have hc := buildStoredCertParameters_cost G
+      have hp := certPExp_le G
+      have hu : 1 ≤ uParam G.t := uParam_ge_one G.t
+      have ht : 1 ≤ G.t := Nat.pos_of_ne_zero empty
+      have hu3 : uParam G.t ≤ (uParam G.t)^3 := by
+        have h := Nat.mul_le_mul_left (uParam G.t) (one_le_pow₀ hu : 1 ≤ (uParam G.t)^2)
+        nlinarith only [h]
+      have htu := Nat.mul_le_mul_right ((uParam G.t)^3) ht
+      nlinarith only [hc,hp,hu,hu3,htu]
+
+private theorem qualifyByGroups_spec (G : PivotGraph) (U : List (Fin G.M))
+    (hSimple : SimpleEdgeList G U) (out : EstimateOutput U.length)
+    (htbl_len : out.table.length ≤ 1120 * G.t * uParam G.t) :
+    let res := (qualifyByGroups G U out).val
+    res.2.1.Nodup ∧
+    (∀ e ∈ res.2.1, e ∈ U) ∧
+    res.2.2.length ≤ out.table.length ∧
+    (∀ (i : Fin U.length),
+      let e := U[i.val]'i.isLt
+      e ∈ res.2.1 ∨
+      ∃ (idx : Fin out.table.length), out.ans i = some idx ∧
+        ∃ hlt : res.1 e < res.2.2.length,
+          let lam := res.2.2[res.1 e]'hlt
+          lam ∈ Set.range G.a ∧ lam ≤ G.a e ∧ out.table[idx.val]'idx.isLt ≤ certP G * lam) ∧
+    (∀ (i : Fin U.length),
+      let e := U[i.val]'i.isLt
+      e ∈ res.2.1 →
+      out.ans i = none ∨ certP G * G.a e < out.boundOf i) ∧
+    (qualifyByGroups G U out).cost ≤
+      1030 * U.length + 302000 * G.t * (uParam G.t) ^ 3 := by
+  have old := qualifyByGroupsReference_spec G U hSimple out htbl_len
+  have bridge := qualifyByGroups_val_cost G U out
+  dsimp only at old ⊢
+  rw [bridge.1]
+  refine ⟨old.1,old.2.1,old.2.2.1,old.2.2.2.1,old.2.2.2.2.1,?_⟩
+  have hc := old.2.2.2.2.2
+  have hb := bridge.2
+  simp only [Nat.mul_assoc] at hc hb ⊢
+  omega
 
 theorem SimpleEdgeList.of_nodup_subset {G : PivotGraph} {U R : List (Fin G.M)}
     (hSimple : SimpleEdgeList G U) (hnd : R.Nodup) (hsub : ∀ e ∈ R, e ∈ U) :
@@ -1918,10 +2029,14 @@ private theorem certRoundRaw_successProb_ge_half (G : PivotGraph) (U : List (Fin
   exact lt_irrefl 1 hlt1
 
 /-- Expected operation count of a single trial `certRoundRaw`: `O(|U| + t * log^3(t + 2))`. -/
+private theorem queryOverhead_enn_ge (x : ENNReal) : x ≤ (treeQueryOverhead : ENNReal) * x := by
+  have hk : (1 : ENNReal) ≤ (treeQueryOverhead : ENNReal) := by exact_mod_cast treeQueryOverhead_pos
+  simpa only [one_mul] using mul_le_mul_of_nonneg_right hk zero_le
+
 private theorem certRoundRaw_expectedCost_le (G : PivotGraph) (U : List (Fin G.M))
     (hSimple : SimpleEdgeList G U) (hU : 32 * G.t < U.length) :
     LVComp.expectedCost (certRoundRaw G U hSimple hU) ≤
-      7000000 * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
+      (7000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
   have ht : 2 ≤ G.t := hSimple.two_le_t_of_pos (by omega)
   let Q : List (Fin G.t × Fin G.t) := U.map fun e => (G.u e, G.v e)
   have hQ : ∀ p ∈ Q, p.1 ≠ p.2 := by
@@ -1931,15 +2046,15 @@ private theorem certRoundRaw_expectedCost_le (G : PivotGraph) (U : List (Fin G.M
   unfold certRoundRaw
   refine LVComp.seq_expectedCost_le _ _
     (fun S => S.E ⊆ (U.map fun e => s(G.u e, G.v e)).toFinset ∧ S.E.card = 16 * G.t ∧ S.w = simpleEdgeWeight G U)
-    (11 * (U.length : ENNReal))
-    (6900000 * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3))
+    (19 * (U.length : ENNReal))
+    ((6900000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3))
     hS_sp.1 hS_sp.2.2 (fun S hS => ?_) |>.trans ?_
   · have hEst := estimateSample_spec_linear ht S (by omega) Q hQ
     refine LVComp.seq_expectedCost_le _ _
       (fun out => out.table.length ≤ 1120 * G.t * uParam G.t)
-      (6800000 * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3))
-      (1035 * (U.length : ENNReal) + 75000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3))
-      (fun c hc => (hEst.1 c hc).1) (by simpa [hQlen] using hEst.2.2) (fun out hout => ?_) |>.trans ?_
+      ((6000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3))
+      (1035 * (U.length : ENNReal) + 302000 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3))
+      (fun c hc => (hEst.1 c hc).1) (by simpa [hQlen] using estimateSample_cost_linear_sharp ht S (by omega) Q hQ) (fun out hout => ?_) |>.trans ?_
     · rw [LVComp.ofComp_expectedCost]
       simp only [Comp.bind_cost', Comp.emit_cost]
       let out' : EstimateOutput U.length := ⟨out.table, fun i => out.ans ⟨i.val, by simpa [Q] using i.isLt⟩⟩
@@ -1948,9 +2063,9 @@ private theorem certRoundRaw_expectedCost_le (G : PivotGraph) (U : List (Fin G.M
           then Comp.pure (some (qualifyByGroups G U out').val) else Comp.pure none).cost = 0 := by
         split_ifs <;> rfl
       have hnat : (qualifyByGroups G U out').cost + (1 + 0) ≤
-          1035 * U.length + 75000 * (G.t * (uParam G.t) ^ 3) := by
+          1035 * U.length + 302000 * (G.t * (uParam G.t) ^ 3) := by
         have hU1 : 1 ≤ U.length := by omega
-        have h75 : 75000 * G.t * (uParam G.t) ^ 3 = 75000 * (G.t * (uParam G.t) ^ 3) := by ring
+        have h75 : 302000 * G.t * (uParam G.t) ^ 3 = 302000 * (G.t * (uParam G.t) ^ 3) := by ring
         omega
       change (((qualifyByGroups G U out').cost + (1 + (if (Comp.emit Op.wordCmp
           (decide (2 * (qualifyByGroups G U out').val.2.1.length ≤ U.length))).val = true
@@ -1959,23 +2074,27 @@ private theorem certRoundRaw_expectedCost_le (G : PivotGraph) (U : List (Fin G.M
       exact_mod_cast hnat
     · set A := (U.length : ENNReal)
       set B := (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3
-      calc 6800000 * (A + B) + (1035 * A + 75000 * B)
-          = 6801035 * A + 6875000 * B := by ring
-        _ ≤ 6900000 * A + 6900000 * B :=
-            add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-              (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-        _ = 6900000 * (A + B) := by ring
+      calc (6000000 * (treeQueryOverhead : ENNReal)) * (A + B) + (1035 * A + 302000 * B)
+          ≤ (6000000 * (treeQueryOverhead : ENNReal)) * (A + B) + (treeQueryOverhead : ENNReal) * (1035 * A + 302000 * B) :=
+            add_le_add le_rfl (queryOverhead_enn_ge _)
+        _ = (6001035 * (treeQueryOverhead : ENNReal)) * A + (6302000 * (treeQueryOverhead : ENNReal)) * B := by ring
+        _ ≤ (6900000 * (treeQueryOverhead : ENNReal)) * A + (6900000 * (treeQueryOverhead : ENNReal)) * B :=
+            add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+              (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+        _ = (6900000 * (treeQueryOverhead : ENNReal)) * (A + B) := by ring
   · set A := (U.length : ENNReal)
     set B := (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3
-    calc 11 * A + 6900000 * (A + B)
-        = 6900011 * A + 6900000 * B := by ring
-      _ ≤ 7000000 * A + 7000000 * B :=
-          add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-            (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-      _ = 7000000 * (A + B) := by ring
+    calc 19 * A + (6900000 * (treeQueryOverhead : ENNReal)) * (A + B)
+        ≤ (treeQueryOverhead : ENNReal) * (19 * A) + (6900000 * (treeQueryOverhead : ENNReal)) * (A + B) :=
+          add_le_add (queryOverhead_enn_ge _) le_rfl
+      _ = (6900019 * (treeQueryOverhead : ENNReal)) * A + (6900000 * (treeQueryOverhead : ENNReal)) * B := by ring
+      _ ≤ (7000000 * (treeQueryOverhead : ENNReal)) * A + (7000000 * (treeQueryOverhead : ENNReal)) * B :=
+          add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+            (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+      _ = (7000000 * (treeQueryOverhead : ENNReal)) * (A + B) := by ring
 
 /-- One accepted certificate round via `LVComp.repeatUntil`, guaranteed to halve `U` and succeed
-in `≤ 14000000 * (|U| + t * log^3(t + 2))` expected operations. -/
+in `≤ (14000000 * (treeQueryOverhead : ENNReal)) * (|U| + t * log^3(t + 2))` expected operations. -/
 private noncomputable def certRound (G : PivotGraph) (U : List (Fin G.M))
     (hSimple : SimpleEdgeList G U) (hU : 32 * G.t < U.length) :
     LVComp ((Fin G.M → ℕ) × List (Fin G.M) × List ℝ) :=
@@ -1996,7 +2115,7 @@ private theorem certRound_spec (G : PivotGraph) (U : List (Fin G.M))
           lam ∈ Set.range G.a ∧ lam ≤ G.a e ∧
           ∃ p : G.Walk (G.u e) (G.v e), p.len ≤ certP G * lam)) ∧
     LVComp.expectedCost (certRound G U hSimple hU) ≤
-      14000000 * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
+      (14000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
   refine ⟨LVComp.repeatUntil_alwaysCorrect _ _ _ (certRoundRaw_sound G U hSimple hU), ?_⟩
   have hwald := LVComp.repeatUntil_expectedCost_le (certRoundRaw G U hSimple hU)
     (lt_of_lt_of_le (by norm_num) (certRoundRaw_successProb_ge_half G U hSimple hU))
@@ -2005,9 +2124,9 @@ private theorem certRound_spec (G : PivotGraph) (U : List (Fin G.M))
   calc LVComp.expectedCost (certRound G U hSimple hU)
       ≤ LVComp.expectedCost (certRoundRaw G U hSimple hU) /
           LVComp.successProb (certRoundRaw G U hSimple hU) := hwald
-    _ ≤ (7000000 * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3)) /
+    _ ≤ ((7000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3)) /
           ((1 : ENNReal) / 2) := ENNReal.div_le_div hcost hprob
-    _ = 14000000 * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
+    _ = (14000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
         rw [div_eq_mul_inv, one_div, inv_inv]; ring
 
 /-! ## Section 6: Outer Loop (`certLoop`) and Final Dictionary Assembly (`nameRoutes`) -/
@@ -2126,8 +2245,8 @@ theorem certLoopAux_spec (G : PivotGraph) :
           lam ∈ Set.range G.a ∧ lam ≤ G.a e ∧
           ∃ p : G.Walk (G.u e) (G.v e), p.len ≤ certP G * lam) ∧
       LVComp.expectedCost (certLoopAux G fuel U hSimple) ≤
-        28000010 * (U.length : ENNReal) +
-        14005000 * (((Nat.log 2 U.length + 1 : ℕ) : ENNReal) *
+        (28000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+        (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length + 1 : ℕ) : ENNReal) *
           (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
   intro fuel
   induction fuel with
@@ -2228,9 +2347,9 @@ theorem certLoopAux_spec (G : PivotGraph) :
       · -- Expected cost
         let X : ENNReal := (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3
         refine LVComp.seq_expectedCost_le _ _ P_round
-          (14000000 * ((U.length : ENNReal) + X))
-          (14000010 * (U.length : ENNReal) +
-            14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + 3500 * X)
+          ((14000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + X))
+          ((14000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+            (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + (3500 * (treeQueryOverhead : ENNReal)) * X)
           hround.1 hround.2 (fun r hr => ?_) |>.trans ?_
         · rw [dif_pos hr.1]
           have hrem_le : r.2.1.length ≤ fuel := by omega
@@ -2289,9 +2408,9 @@ theorem certLoopAux_spec (G : PivotGraph) :
               omega
             refine LVComp.seq_expectedCost_le _ _
               (fun recOut => recOut.2.length ≤ (Nat.log 2 r.2.1.length + 1) * 1120 * G.t * uParam G.t + 32 * G.t)
-              (28000010 * (r.2.1.length : ENNReal) +
-                14005000 * (((Nat.log 2 r.2.1.length + 1 : ℕ) : ENNReal) * X))
-              ((U.length : ENNReal) + 3500 * X)
+              ((28000010 * (treeQueryOverhead : ENNReal)) * (r.2.1.length : ENNReal) +
+                (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 r.2.1.length + 1 : ℕ) : ENNReal) * X))
+              ((treeQueryOverhead : ENNReal) * (U.length : ENNReal) + (3500 * (treeQueryOverhead : ENNReal)) * X)
               (fun c hc => (hih.1 c hc).1) (by simpa only [X, mul_assoc] using hih.2) (fun recOut hrl => ?_) |>.trans ?_
             · rw [LVComp.ofComp_expectedCost]
               simp only [Comp.bind_cost', Comp.emitN_cost, Comp.pure_cost, add_zero]
@@ -2300,34 +2419,36 @@ theorem certLoopAux_spec (G : PivotGraph) :
               have hnat : (mergeRoundAssign r.2.2.length r.1 recOut.1 r.2.1 r.1).cost + recOut.2.length ≤
                   U.length + 3500 * (G.t * (uParam G.t) ^ 3) := by omega
               dsimp only [X]
-              exact_mod_cast hnat
-            · have h2r : 28000010 * (r.2.1.length : ENNReal) ≤ 14000005 * (U.length : ENNReal) := by
+              apply le_trans (show _ ≤ (U.length : ENNReal) + 3500 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) by exact_mod_cast hnat)
+              convert queryOverhead_enn_ge ((U.length : ENNReal) + 3500 * ((G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3)) using 1 <;> ring
+            · have h2r : (28000010 * (treeQueryOverhead : ENNReal)) * (r.2.1.length : ENNReal) ≤ (14000005 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) := by
                 have hnat : 28000010 * r.2.1.length ≤ 14000005 * U.length := by omega
-                exact_mod_cast hnat
+                have hb : (28000010 : ENNReal) * (r.2.1.length : ENNReal) ≤ 14000005 * (U.length : ENNReal) := by exact_mod_cast hnat
+                simpa only [mul_assoc, mul_left_comm, mul_comm] using mul_le_mul_of_nonneg_left hb zero_le
               have hlog_enn : ((Nat.log 2 r.2.1.length + 1 : ℕ) : ENNReal) ≤ ((Nat.log 2 U.length : ℕ) : ENNReal) := by
                 exact_mod_cast hdrop
-              calc (28000010 * (r.2.1.length : ENNReal) +
-                      14005000 * (((Nat.log 2 r.2.1.length + 1 : ℕ) : ENNReal) * X)) +
-                    ((U.length : ENNReal) + 3500 * X)
-                  ≤ (14000005 * (U.length : ENNReal) + 14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X)) +
-                    ((U.length : ENNReal) + 3500 * X) :=
+              calc ((28000010 * (treeQueryOverhead : ENNReal)) * (r.2.1.length : ENNReal) +
+                      (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 r.2.1.length + 1 : ℕ) : ENNReal) * X)) +
+                    ((treeQueryOverhead : ENNReal) * (U.length : ENNReal) + (3500 * (treeQueryOverhead : ENNReal)) * X)
+                  ≤ ((14000005 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) + (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X)) +
+                    ((treeQueryOverhead : ENNReal) * (U.length : ENNReal) + (3500 * (treeQueryOverhead : ENNReal)) * X) :=
                     add_le_add (add_le_add h2r (mul_le_mul_of_nonneg_left
                       (mul_le_mul_of_nonneg_right hlog_enn zero_le) zero_le)) le_rfl
-                _ = 14000006 * (U.length : ENNReal) +
-                      14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + 3500 * X := by ring
-                _ ≤ 14000010 * (U.length : ENNReal) +
-                      14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + 3500 * X :=
-                    add_le_add (add_le_add (mul_le_mul_of_nonneg_right (by norm_num) zero_le) le_rfl) le_rfl
-        · calc 14000000 * ((U.length : ENNReal) + X) +
-                (14000010 * (U.length : ENNReal) +
-                  14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + 3500 * X)
-              = 28000010 * (U.length : ENNReal) +
-                14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + 14003500 * X := by ring
-            _ ≤ 28000010 * (U.length : ENNReal) +
-                14005000 * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + 14005000 * X :=
-                add_le_add le_rfl (mul_le_mul_of_nonneg_right (by norm_num) zero_le)
-            _ = 28000010 * (U.length : ENNReal) +
-                14005000 * (((Nat.log 2 U.length + 1 : ℕ) : ENNReal) * (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
+                _ = (14000006 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+                      (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + (3500 * (treeQueryOverhead : ENNReal)) * X := by ring
+                _ ≤ (14000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+                      (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + (3500 * (treeQueryOverhead : ENNReal)) * X :=
+                    add_le_add (add_le_add (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le) le_rfl) le_rfl
+        · calc (14000000 * (treeQueryOverhead : ENNReal)) * ((U.length : ENNReal) + X) +
+                ((14000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+                  (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + (3500 * (treeQueryOverhead : ENNReal)) * X)
+              = (28000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+                (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + (14003500 * (treeQueryOverhead : ENNReal)) * X := by ring
+            _ ≤ (28000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+                (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length : ℕ) : ENNReal) * X) + (14005000 * (treeQueryOverhead : ENNReal)) * X :=
+                add_le_add le_rfl (mul_le_mul_of_nonneg_right (by gcongr <;> norm_num) zero_le)
+            _ = (28000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) +
+                (14005000 * (treeQueryOverhead : ENNReal)) * (((Nat.log 2 U.length + 1 : ℕ) : ENNReal) * (G.t : ENNReal) * (uParam G.t : ENNReal) ^ 3) := by
                 dsimp only [X]; push_cast; ring
     · -- Base case: `U.length ≤ 32 * G.t`
       rw [dif_neg hU]
@@ -2346,7 +2467,8 @@ theorem certLoopAux_spec (G : PivotGraph) :
         nlinarith
       · rw [LVComp.ofComp_expectedCost, hba.2.2.2.2]
         calc ((2 * U.length : ℕ) : ENNReal) = 2 * (U.length : ENNReal) := by push_cast; ring
-          _ ≤ 28000010 * (U.length : ENNReal) := mul_le_mul_of_nonneg_right (by norm_num) zero_le
+          _ ≤ (28000010 * (treeQueryOverhead : ENNReal)) * (U.length : ENNReal) := mul_le_mul_of_nonneg_right (calc (2 : ENNReal) ≤ 28000010 := by norm_num
+            _ ≤ _ := queryOverhead_enn_ge 28000010 |>.trans_eq (mul_comm _ _)) zero_le
           _ ≤ _ := le_self_add
 
 /-- Coalesce adjacent equal weights from a sorted list of `(weight, origIdx)` pairs into a sorted
@@ -2547,5 +2669,39 @@ theorem buildDictionary_spec (recW : List ℝ) :
         3 * Nat.clog 2 (recW.length + 2) * recW.length + 4 * recW.length := by ring
     change recW.length + ((mergeSortComp Prod.fst indexed).cost + (coalesceScan sorted none [] (fun _ => 0)).cost) ≤ _
     omega
+
+/-! Operational entry points with erased accepted-round certificates. -/
+noncomputable def runAcceptedCertificateRound (G : PivotGraph) (U : List (Fin G.M))
+    (simple : SimpleEdgeList G U) (large : 32*G.t<U.length) :
+    LVComp ((Fin G.M→ℕ)×List (Fin G.M)×List ℝ) := certRound G U simple large
+
+theorem runAcceptedCertificateRound_simple (G : PivotGraph) (U : List (Fin G.M))
+    (simple : SimpleEdgeList G U) (large : 32*G.t<U.length) :
+    LVComp.AlwaysCorrect (runAcceptedCertificateRound G U simple large)
+      (fun result =>SimpleEdgeList G result.2.1) :=
+  fun result supported =>((certRound_spec G U simple large).1 result supported).1
+
+noncomputable def runBaseCertificateAssignments (G : PivotGraph) (U : List (Fin G.M)) :
+    Comp ((Fin G.M→ℕ)×List ℝ) := assignBaseAux G U (fun _=>0) []
+
+def mergeCertificateAssignments {M : ℕ} (offset : ℕ) (assignment recursive : Fin M→ℕ)
+    (remaining : List (Fin M)) : Comp (Fin M→ℕ) :=
+  mergeRoundAssign offset assignment recursive remaining assignment
+
+/-! Public proof interfaces for the retained sampled-record round. -/
+noncomputable abbrev storedRoundQualify := @qualifyByGroups
+alias storedRoundQualify_spec := qualifyByGroups_spec
+noncomputable abbrev storedRoundSimpleEdgeWeight := @simpleEdgeWeight
+alias storedRoundSimpleEdgeWeight_eq := simpleEdgeWeight_eq
+alias storedRoundSimpleEdgeWeight_pos := simpleEdgeWeight_pos
+alias storedRoundSubWalkToPivotWalk := subWalk_to_pivotWalk
+alias storedRoundSampleGraph_spec := sampleEdgesLV_spec
+alias storedRoundMemSupportOfComp := mem_support_ofComp_iff
+alias storedRoundMemSupportSeq := mem_support_seq_iff
+alias storedRoundQueryOverhead := queryOverhead_enn_ge
+noncomputable abbrev storedLoopBaseAux := @assignBaseAux
+alias storedLoopBaseAux_spec := assignBaseAux_spec
+abbrev storedLoopMergeAux := @mergeRoundAssign
+alias storedLoopMergeAux_spec := mergeRoundAssign_spec
 
 end SSSP.Routing

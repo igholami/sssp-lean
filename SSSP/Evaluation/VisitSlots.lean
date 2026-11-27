@@ -238,7 +238,7 @@ theorem visitSlots_struct_cost {phys : Multigraph} {D : StateGraph phys}
     intro slotLo expiry pieces cuts st ghost onStack _ hcap_eq hfuel hinv hg hnot hstack_anc hstack_strict
       hclip_sub hclip_out hX_not hclean hsl_ex hsl_cap hsl_le_v hsl_eq_v hu_b hpa hcl hpv hpg hpa_ch
     have hnuX : 0 < ONH.nu X := ONH.nu_pos X hXI
-    have hC0_pos : (0 : ℝ) < evalC0 := by unfold evalC0; norm_num
+    have hC0_pos : (0 : ℝ) < evalC0 := by have := evalC0_ge; linarith
     have hpar_on_stack : ∀ P, ONH.forest.parent X = some P → onStack P := fun P hp =>
       hstack_anc P (ONH.forest.isAncestor_parent hp) (fun h => by have := ONH.forest.depth_parent X P hp; rw [h] at this; omega)
     have hX_ne_child : ∀ c, ONH.forest.parent c = some X → c ≠ X := fun c hp h => by
@@ -414,11 +414,12 @@ theorem visitSlots_struct_cost {phys : Multigraph} {D : StateGraph phys}
           have hown_ge : evalC0 ≤ evalC0 * (remVisits slotLo expiry (ONH.nu X) (ghost.clipPt X).isSome : ℝ) := by
             have h1 : (1 : ℝ) ≤ (remVisits slotLo expiry (ONH.nu X) (ghost.clipPt X).isSome : ℝ) := by exact_mod_cast hown_pos
             nlinarith [hC0_pos]
-          have hC0_val : evalC0 = 20000 := rfl
+          have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+          have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
           rw [hpotF]
           simp only [List.map_nil, List.sum_nil, add_zero] at hpot1
           rw [hrc_lt]; push_cast
-          linarith only [hpot1, hpieces'_after_nn, hown_ge, hC0_val]
+          linarith only [hpot1, hpieces'_after_nn, hown_ge, hC0_val, hκ]
         | cons p1 ps1 =>
           by_cases hvLeCap : (v' : WithTop ℝ) ≤ cap'
           · have hvLeCap_true : (KeyEntry.compWithTopLe (v' : WithTop ℝ) cap').val = true :=
@@ -598,12 +599,13 @@ theorem visitSlots_struct_cost {phys : Multigraph} {D : StateGraph phys}
                 have ⟨ha2, hb2, hc2, hd2⟩ := hlocF w hw
                 exact ⟨ha2.trans ha1, hb2.trans ((Function.update_of_ne hne _ _).trans hb1),
                   hc2.trans hc1, hd2.trans (hd1 hne)⟩
-              · have hC0_val : evalC0 = 20000 := rfl
+              · have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+                have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
                 rw [hpot_g2] at hpotF
                 rw [hps'] at hpot1
                 simp only [List.map_nil, List.sum_nil, add_zero] at hpot1
                 rw [hrc_lt, hrc_ble]; push_cast
-                linarith only [hpot1, hpotF, hown_step, hps_step, hC0_val]
+                linarith only [hpot1, hpotF, hown_step, hps_step, hC0_val, hκ]
             · -- Clipped (`v < b`)! Retain `slotLo`, set `ghost.clipPt X := some v`, check `X` back in!
               have hbv_false : (Comp.realLe b v).val = false := by
                 cases h : (Comp.realLe b v).val
@@ -737,12 +739,13 @@ theorem visitSlots_struct_cost {phys : Multigraph} {D : StateGraph phys}
               · intro sl' ex' ps' hs'
                 rw [Function.update_self] at hs'; cases hs'
                 exact ⟨rfl, hv_le_ex, hv'_eq ▸ hvLeCap, hsl_ex, hsl_cap, by simp [ghost2], le_of_lt hltV, hvb_lt, hpa⟩
-              · have hC0_val : evalC0 = 20000 := rfl
+              · have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+                have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
                 rw [hpotF, hpot_g2, hlive_eq, hps_clip]
                 rw [← hps']
                 simp only [List.map_nil, List.sum_nil, add_zero] at hpot1
                 rw [hrc_lt, hrc_ble]; push_cast
-                linarith only [hpot1, hown_clip, hC0_val]
+                linarith only [hpot1, hown_clip, hC0_val, hκ]
           · -- `!vLeCap` (`cap' < v'`) → retire `X`!
             have hvLeCap_false : (KeyEntry.compWithTopLe (v' : WithTop ℝ) cap').val = false := by
               cases h : (KeyEntry.compWithTopLe (v' : WithTop ℝ) cap').val
@@ -759,11 +762,12 @@ theorem visitSlots_struct_cost {phys : Multigraph} {D : StateGraph phys}
             have hown_ge : evalC0 ≤ evalC0 * (remVisits slotLo expiry (ONH.nu X) (ghost.clipPt X).isSome : ℝ) := by
               have h1 : (1 : ℝ) ≤ (remVisits slotLo expiry (ONH.nu X) (ghost.clipPt X).isSome : ℝ) := by exact_mod_cast hown_pos
               nlinarith [hC0_pos]
-            have hC0_val : evalC0 = 20000 := rfl
+            have hC0_val : evalC0 = 20000 * (treeQueryOverhead : ℝ) := rfl
+            have hκ : (1 : ℝ) ≤ (treeQueryOverhead : ℝ) := by exact_mod_cast treeQueryOverhead_pos
             rw [hpotF]
             simp only [List.map_nil, List.sum_nil, add_zero] at hpot1
             rw [hrc_lt]; push_cast
-            linarith only [hpot1, hpieces'_after_nn, hown_ge, hC0_val]
+            linarith only [hpot1, hpieces'_after_nn, hown_ge, hC0_val, hκ]
       · -- `¬ (slotLo < v)`: since `slotLo ≤ v`, we have `slotLo = v`! Write back `.live slotLo expiry pieces` and exit!
         have hltV_false : (Comp.realLt slotLo v).val = false := by
           cases h : (Comp.realLt slotLo v).val

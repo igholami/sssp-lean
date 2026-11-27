@@ -1,15 +1,19 @@
+import SSSP.Outer.ZeroContractionCore
+import SSSP.Outer.StoredZeroContraction
 import SSSP.Model.Graph
 import SSSP.Model.CostModel
 import SSSP.Primitives.SearchSelect
 import SSSP.Local.OwnerDecomposition
+import SSSP.Primitives.ComponentLabelRecovery
 import Mathlib.Tactic
 
 /-!
 # Zero-Edge Component Contraction and Predecessor Tree Restoration (Section 8.3, Lemma 8.5)
 
-Contracts zero-weight connected components of an arbitrary nonnegative-weighted
-undirected multigraph `G`, discards loops, restricts to the reachable component
-of the source `s` to yield a connected positive-weight `PosGraph`, and proves
+Contracts zero-weight components using stored reachability, component-label,
+projection, and retained-edge arrays, with the checked union-find bound
+`O(m+n*tau n)`. It discards loops and restricts to the source component to yield
+a connected positive-weight `PosGraph`, and proves
 Lemma 8.5 (`lem:restore`): given exact distances on the contracted positive
 component, all original distances and a valid acyclic shortest-path predecessor
 tree on all reachable vertices are recovered in `O(m + n)` operations.
@@ -24,69 +28,6 @@ open SSSP.Model SSSP.Primitives SSSP.Local
 section ZeroContraction
 
 variable (G : Multigraph)
-
-/-- Zero-edge adjacency relation in `G`. -/
-def ZeroStep (x y : Fin G.n) : Prop :=
-  ∃ e : Fin G.m, G.EdgeStep x y e ∧ G.w e = 0
-
-/-- Two vertices lie in the same zero-weight connected component. -/
-def SameZeroComp (x y : Fin G.n) : Prop :=
-  Relation.ReflTransGen (ZeroStep G) x y
-
-theorem sameZeroComp_refl (x : Fin G.n) : SameZeroComp G x x :=
-  Relation.ReflTransGen.refl
-
-theorem sameZeroComp_symm {x y : Fin G.n} (h : SameZeroComp G x y) : SameZeroComp G y x := by
-  induction h with
-  | refl => exact .refl
-  | tail _ hstep ih =>
-    obtain ⟨e, he, hw⟩ := hstep
-    exact Relation.ReflTransGen.head ⟨e, G.edgeStep_symm he, hw⟩ ih
-
-theorem sameZeroComp_trans {x y z : Fin G.n}
-    (h1 : SameZeroComp G x y) (h2 : SameZeroComp G y z) : SameZeroComp G x z :=
-  Relation.ReflTransGen.trans h1 h2
-
-/-- A zero-component relation yields a zero-length walk in `G`. -/
-theorem exists_zero_walk_of_sameZeroComp {x y : Fin G.n} (h : SameZeroComp G x y) :
-    ∃ p : G.Walk x y, p.len = 0 := by
-  induction h with
-  | refl => exact ⟨.nil x, rfl⟩
-  | tail _ hstep ih =>
-    obtain ⟨p, hp⟩ := ih
-    obtain ⟨e, he, hw⟩ := hstep
-    refine ⟨p.append (.cons e he (.nil _)), ?_⟩
-    rw [p.len_append, hp]; simp [Multigraph.Walk.len, hw]
-
-theorem dist_eq_of_sameZeroComp (s : Fin G.n) {x y : Fin G.n} (h : SameZeroComp G x y) :
-    G.dist s x = G.dist s y := by
-  obtain ⟨p1, hp1⟩ := exists_zero_walk_of_sameZeroComp G h
-  obtain ⟨p2, hp2⟩ := exists_zero_walk_of_sameZeroComp G (sameZeroComp_symm G h)
-  have hd1 : G.dist x y ≤ (0 : ℝ) := by rw [← hp1]; exact G.dist_le_walk p1
-  have hd2 : G.dist y x ≤ (0 : ℝ) := by rw [← hp2]; exact G.dist_le_walk p2
-  apply le_antisymm
-  · calc G.dist s x ≤ G.dist s y + G.dist y x := G.dist_triangle s y x
-      _ ≤ G.dist s y + (0 : ℝ) := add_le_add_right hd2 _
-      _ = G.dist s y := by simp
-  · calc G.dist s y ≤ G.dist s x + G.dist x y := G.dist_triangle s x y
-      _ ≤ G.dist s x + (0 : ℝ) := add_le_add_right hd1 _
-      _ = G.dist s x := by simp
-
-/-- Result of contracting zero-edge components and restricting to the source's
-reachable component (Step 1 of Algorithm 7). -/
-structure ZeroContracted (G : Multigraph) (s : Fin G.n) where
-  Gc : PosGraph
-  sc : Fin Gc.n
-  n_le : Gc.n ≤ G.n
-  m_le : Gc.m ≤ G.m
-  compOf : Fin G.n → Option (Fin Gc.n)
-  repOf : Fin Gc.n → Fin G.n
-  compOf_s : compOf s = some sc
-  compOf_repOf : ∀ c, compOf (repOf c) = some c
-  compOf_isSome_iff : ∀ v, (compOf v).isSome ↔ G.Reachable s v
-  compOf_eq_iff : ∀ u v, G.Reachable s u → G.Reachable s v →
-    (compOf u = compOf v ↔ SameZeroComp G u v)
-  dist_eq : ∀ v c, compOf v = some c → G.dist s v = Gc.dist sc c
 
 /-- Construct the zero-edge subgraph as a `Digraph` for linear-time component discovery. -/
 noncomputable def zeroDigraph (G : Multigraph) : Digraph := by
@@ -131,8 +72,9 @@ private theorem digraph_walk_imp_reachable {D : Digraph} {G : Multigraph} (s : F
     intro hra
     exact ih (G.reachable_trans hra (hstep _ _ hxy))
 
-/-- Build the contracted positive-weight reachable component of `s` in `O(m + n)` operations. -/
-noncomputable def contractZeroComponents (G : Multigraph) (s : Fin G.n) :
+/-- Reference semantic contraction constructor. Its recorded budget is retained
+for comparison; the public constructor below uses the stored implementation. -/
+noncomputable def specContractZeroComponents (G : Multigraph) (s : Fin G.n) :
     Comp (ZeroContracted G s) := by
   classical
   -- Step 1: Run BFS from `s` in `G` and spanning forest in `zeroDigraph G`
@@ -453,9 +395,9 @@ noncomputable def contractZeroComponents (G : Multigraph) (s : Fin G.n) :
               compOf_eq_iff := hcomp_eq
               dist_eq := hdist_eq }
 
-theorem contractZeroComponents_cost_le (G : Multigraph) (s : Fin G.n) :
-    (contractZeroComponents G s).cost ≤ 30 * G.n + 30 * G.m + 10 := by
-  unfold contractZeroComponents
+theorem specContractZeroComponents_cost_le (G : Multigraph) (s : Fin G.n) :
+    (specContractZeroComponents G s).cost ≤ 30 * G.n + 30 * G.m + 10 := by
+  unfold specContractZeroComponents
   dsimp only
   simp only [Comp.bind_cost', Comp.emitN_cost, Comp.pure_cost]
   have h1 := multigraphBFS_cost_le G s
@@ -463,347 +405,161 @@ theorem contractZeroComponents_cost_le (G : Multigraph) (s : Fin G.n) :
     (spanningForest_spec (zeroDigraph G)).2.2.2
   omega
 
+/-- Contract the source component using retained partition and edge arrays.
+Zero labels come from one shared traversal and a keyed word-minimum pass.
+The sharper linear certificate is exposed by `LinearZeroContractionCost`. -/
+noncomputable def contractZeroComponents (G : Multigraph) (s : Fin G.n) :
+    Comp (ZeroContracted G s) := buildStoredZeroContraction G s
+
+theorem contractZeroComponents_cost_le (G : Multigraph) (s : Fin G.n) :
+    ((contractZeroComponents G s).cost : ℝ) ≤
+      200*(G.m : ℝ)+200*(G.n : ℝ)*tau G.n+10 :=
+  buildStoredZeroContraction_cost G s
+
 /-- Lemma 8.5 (`lem:restore`): Given exact distances in the contracted source
 component, recover all original distances and a shortest-path predecessor tree
 on all reachable vertices in `O(m + n)` operations. -/
+/- Restore finite source-component labels through the returned component map,
+scan tight original arcs, recover their original identifiers in one pass, and
+sum original weights down the returned BFS forest. -/
 noncomputable def restoreSSSPOutput (G : Multigraph) (s : Fin G.n)
     (zc : ZeroContracted G s) (distC : Fin zc.Gc.n → ℝ) :
-    Comp (G.SSSPOutput s) := by
-  classical
-  let distOrig : Fin G.n → WithTop ℝ := fun v =>
-    match zc.compOf v with
-    | none => ⊤
-    | some c => (distC c : WithTop ℝ)
-  -- Orient tight arcs: (u, v) is a tight arc iff distOrig u + w e = distOrig v (both finite).
-  let tightAdj : Fin G.n → List (Fin G.n) := fun x =>
-    match zc.compOf x with
-    | none => []
-    | some cx =>
-      (G.adj x).filterMap fun e =>
-        let y := G.otherEnd x e
-        match zc.compOf y with
-        | none => none
-        | some cy => if distC cx + G.w e = distC cy then some y else none
-  let tightDigraph : Digraph :=
-    { k := G.n
-      l := 2 * G.m
-      adj := tightAdj
-      adj_sum_len := by
-        calc
-          (∑ x : Fin G.n, (tightAdj x).length)
-              ≤ ∑ x : Fin G.n, (G.adj x).length := by
-                apply Finset.sum_le_sum; intro x _
-                dsimp only [tightAdj]
-                cases zc.compOf x with
-                | none => simp
-                | some cx => exact List.length_filterMap_le _ _
-          _ ≤ 2 * G.m := G.adj_sum_len }
-  -- Run genuine BFS on `tightDigraph` from `s`!
-  -- Also pay `realAdd` + `realCompare` per incident edge to test tightness.
-  exact
-    Comp.bind (Comp.emitN .realAdd (2 * G.m) ()) fun _ =>
-      Comp.bind (Comp.emitN .realCompare (2 * G.m) ()) fun _ =>
-        Comp.bind (bfs tightDigraph s) fun res =>
-          -- Recover the tight edge for each BFS parent pointer.
-          let parentOut : Fin G.n → Option (Fin G.n × Fin G.m) := fun x =>
-            match res.parent x with
-            | none => none
-            | some p =>
-              match (G.adj p).find? fun e =>
-                decide (G.otherEnd p e = x ∧
-                  match zc.compOf p, zc.compOf x with
-                  | some cp, some cx => distC cp + G.w e = distC cx
-                  | _, _ => false) with
-              | none => none
-              | some e => some (p, e)
-          Comp.bind (Comp.emitN .wordAdd (2 * G.n + 2 * G.m) ()) fun _ =>
-            Comp.pure ⟨distOrig, parentOut⟩
+    Comp (G.SSSPOutput s) :=
+  let labelRun := loadComponentLabels zc.compOf distC
+  let parentRun := buildTightParents G s labelRun.val
+  let rank := tightRecoveryRank G s labelRun.val
+  let orderRun := buildParentOrder parentRun.val.1.parent rank.val rank.property
+  let sumRun := buildRootValues parentRun.val.1.parent orderRun.val
+    (readRecoveredWeight G parentRun.val.2) readZeroRoot
+  let distanceRun := packComponentDistances zc.compOf sumRun.val
+  {val := ⟨distanceRun.val,parentRun.val.2⟩,
+   trace := labelRun.trace ++ parentRun.trace ++ orderRun.trace ++ sumRun.trace ++ distanceRun.trace}
+
+/-- The source-component cache contains exact finite labels wherever a source
+path exists. Unreachable vertices carry an internal zero placeholder only. -/
+theorem restoredComponentLabels_exact (G : Multigraph) (s : Fin G.n)
+    (zc : ZeroContracted G s) (distC : Fin zc.Gc.n → ℝ)
+    (hdistC : ∀ c, (distC c : WithTop ℝ) = zc.Gc.dist zc.sc c) :
+    ∀ v, G.Reachable s v →
+      ((loadComponentLabels zc.compOf distC).val v : WithTop ℝ) = G.dist s v := by
+  intro v hv
+  rw [loadComponentLabels_val]
+  cases he : zc.compOf v with
+  | none =>
+    have h := (zc.compOf_isSome_iff v).mpr hv
+    rw [he] at h
+    cases h
+  | some c =>
+    simp only [Option.elim_some]
+    rw [hdistC c,← zc.dist_eq v c he]
 
 theorem restoreSSSPOutput_correct (G : Multigraph) (s : Fin G.n)
     (zc : ZeroContracted G s) (distC : Fin zc.Gc.n → ℝ)
     (hdistC : ∀ c, (distC c : WithTop ℝ) = zc.Gc.dist zc.sc c) :
     (restoreSSSPOutput G s zc distC).val.IsCorrect := by
-  classical
-  -- Unpack the value
-  unfold restoreSSSPOutput
-  simp only [Comp.bind_val', Comp.pure_val]
-  set distOrig : Fin G.n → WithTop ℝ := fun v =>
-    match zc.compOf v with
-    | none => ⊤
-    | some c => (distC c : WithTop ℝ)
-  have hdistOrig : ∀ v, distOrig v = G.dist s v := by
+  let labels := (loadComponentLabels zc.compOf distC).val
+  let parents := (buildTightParents G s labels).val
+  let rank := tightRecoveryRank G s labels
+  let order := (buildParentOrder parents.1.parent rank.val rank.property).val
+  let readWeight := readRecoveredWeight G parents.2
+  let sums := (buildRootValues parents.1.parent order readWeight readZeroRoot).val
+  have hd : ∀ v, G.Reachable s v → (labels v : WithTop ℝ) = G.dist s v :=
+    restoredComponentLabels_exact G s zc distC hdistC
+  have ht : G.IsShortestPathTree s parents.2 :=
+    buildTightParents_tree_of_component_labels G s labels hd
+  have hc := buildTightParents_correct G s labels
+  have hproject : ∀ v, (parents.2 v).map Prod.fst = parents.1.parent v := hc.1
+  have hrec : ∀ v, labels v = match parents.1.parent v with
+      | none => (readZeroRoot v).val.2
+      | some p => labels p + (readWeight v).val := by
     intro v
-    dsimp only [distOrig]
-    cases hcv : zc.compOf v with
+    cases hp : parents.1.parent v with
     | none =>
-      symm
-      rw [G.dist_eq_top_iff]
-      intro hr
-      have hs := (zc.compOf_isSome_iff v).mpr hr
-      rw [hcv] at hs; simp at hs
-    | some c =>
-      dsimp only
-      rw [hdistC c, ← zc.dist_eq v c hcv]
-  set tightAdj : Fin G.n → List (Fin G.n) := fun x =>
-    match zc.compOf x with
-    | none => []
-    | some cx =>
-      (G.adj x).filterMap fun e =>
-        let y := G.otherEnd x e
-        match zc.compOf y with
-        | none => none
-        | some cy => if distC cx + G.w e = distC cy then some y else none
-  set tightDigraph : Digraph :=
-    { k := G.n
-      l := 2 * G.m
-      adj := tightAdj
-      adj_sum_len := by
-        calc
-          (∑ x : Fin G.n, (tightAdj x).length)
-              ≤ ∑ x : Fin G.n, (G.adj x).length := by
-                apply Finset.sum_le_sum; intro x _
-                dsimp only [tightAdj]
-                cases zc.compOf x with
-                | none => simp
-                | some cx => exact List.length_filterMap_le _ _
-          _ ≤ 2 * G.m := G.adj_sum_len }
-  set res := (bfs tightDigraph s).val
-  have hbfs := bfs_correct tightDigraph s
-  -- Helper: every arc of `tightDigraph` is a tight edge of `G`.
-  have htight_arc : ∀ p x, x ∈ tightDigraph.adj p →
-      ∃ e ∈ G.adj p, G.otherEnd p e = x ∧
-        (match zc.compOf p, zc.compOf x with
-         | some cp, some cx => distC cp + G.w e = distC cx
-         | _, _ => False) := by
-    intro p x hx
-    simp only [tightDigraph, tightAdj] at hx
-    cases hcp : zc.compOf p with
-    | none => simp [hcp] at hx
-    | some cp =>
-      simp only [hcp, List.mem_filterMap] at hx
-      obtain ⟨e, he, hfe⟩ := hx
-      cases hcy : zc.compOf (G.otherEnd p e) with
-      | none => simp [hcy] at hfe
-      | some cy =>
-        simp only [hcy] at hfe
-        split_ifs at hfe with heq
-        simp only [Option.some.injEq] at hfe
-        refine ⟨e, he, hfe, ?_⟩
-        rw [← hfe, hcy]; exact heq
-  -- Helper: every reachable vertex in `G` is reachable from `s` in `tightDigraph`!
-  have hreach_tight : ∀ v, G.Reachable s v → tightDigraph.Reachable s v := by
-    intro v hrv
-    obtain ⟨d, hd, _, ⟨p, hp⟩, _⟩ := G.dist_eq_coe_of_reachable hrv
-    -- Walk backwards along geodesic `p` from `s` to `v` using prefix-tightness!
-    have hwalk : ∀ {a b : Fin G.n} (w : G.Walk a b),
-        G.Reachable s a →
-        G.dist s a + (w.len : WithTop ℝ) = G.dist s b →
-        tightDigraph.Reachable a b := by
-      intro a b w
-      induction w with
-      | nil a => intro _ _; exact ⟨Digraph.Walk.nil (G := tightDigraph) a⟩
-      | @cons a y z e hstep rest ih =>
-        intro hra htight
-        have hry : G.Reachable s y := G.reachable_trans hra ⟨.cons e hstep (.nil y)⟩
-        -- Prove first step a -> y is tight!
-        have hstep_tight : G.dist s a + (G.w e : WithTop ℝ) = G.dist s y := by
-          apply le_antisymm
-          · -- If dist s a + w e > dist s y, then dist s z ≤ dist s y + rest.len < dist s a + w e + rest.len
-            have hle_z : G.dist s z ≤ G.dist s y + (rest.len : WithTop ℝ) :=
-              (G.dist_triangle s y z).trans (add_le_add_right (G.dist_le_walk rest) _)
-            rw [← htight] at hle_z
-            simp only [Multigraph.Walk.len, WithTop.coe_add] at hle_z
-            obtain ⟨da, hda, _, _, _⟩ := G.dist_eq_coe_of_reachable hra
-            obtain ⟨dy, hdy, _, _, _⟩ := G.dist_eq_coe_of_reachable hry
-            rw [hda, hdy] at hle_z ⊢
-            simp only [← WithTop.coe_add, WithTop.coe_le_coe] at hle_z ⊢
-            linarith
-          · exact G.dist_le_add_edge hstep
-        have hrest_tight : G.dist s y + (rest.len : WithTop ℝ) = G.dist s z := by
-          rw [← hstep_tight, ← htight]
-          simp [Multigraph.Walk.len, add_assoc]
-        obtain ⟨r_rest⟩ := ih hry hrest_tight
-        -- Show y ∈ tightDigraph.adj a
-        have hy_adj : y ∈ tightDigraph.adj a := by
-          obtain ⟨ca, hca⟩ := Option.isSome_iff_exists.mp ((zc.compOf_isSome_iff a).mpr hra)
-          obtain ⟨cy, hcy⟩ := Option.isSome_iff_exists.mp ((zc.compOf_isSome_iff y).mpr hry)
-          have he_adj : e ∈ G.adj a := (G.adj_mem a e).mpr (by
-            rcases hstep with ⟨rfl, _⟩ | ⟨_, rfl⟩
-            · exact Or.inl rfl
-            · exact Or.inr rfl)
-          have hother : G.otherEnd a e = y := by
-            unfold Multigraph.otherEnd
-            rcases hstep with ⟨hu, hv⟩ | ⟨hu, hv⟩
-            · simp [hu, hv]
-            · split_ifs with h'
-              · rw [← hu, h', hv]
-              · exact hu
-          have heq_real : distC ca + G.w e = distC cy := by
-            have h1 := hstep_tight
-            rw [← hdistOrig a, ← hdistOrig y] at h1
-            simp only [distOrig, hca, hcy, ← WithTop.coe_add, WithTop.coe_eq_coe] at h1
-            exact h1
-          simp only [tightDigraph, tightAdj, hca, List.mem_filterMap]
-          refine ⟨e, he_adj, ?_⟩
-          simp [hother, hcy, heq_real]
-        exact ⟨.cons hy_adj r_rest⟩
-    have htight_p : G.dist s s + (p.len : WithTop ℝ) = G.dist s v := by
-      rw [G.dist_self, hp, hd]; simp
-    exact hwalk p (G.reachable_refl s) htight_p
-  -- Helper: conversely, reachability in `tightDigraph` implies reachability in `G`.
-  have htight_reach_G : ∀ v, tightDigraph.Reachable s v → G.Reachable s v := by
-    intro v ⟨w⟩
-    exact digraph_walk_imp_reachable (D := tightDigraph) (G := G) s rfl (fun x y hxy => by
-      obtain ⟨e, he, hother, _⟩ := htight_arc x y hxy
-      have hstep : G.EdgeStep x y e := by
-        rw [← hother]
-        exact G.edgeStep_otherEnd ((G.adj_mem x e).mp he)
-      exact ⟨.cons e hstep (.nil y)⟩) w (G.reachable_refl s)
-  -- Unpack `bfs_correct`
-  obtain ⟨_, _, _, hparent_s, hparent_reach, ⟨depth0, hdepth0⟩⟩ := hbfs
-  -- Define the exact edge-finding predicate used in `parentOut`
-  let pred (p x : Fin G.n) (e : Fin G.m) : Bool :=
-    decide (G.otherEnd p e = x ∧
-      match zc.compOf p, zc.compOf x with
-      | some cp, some cx => distC cp + G.w e = distC cx
-      | _, _ => false)
-  have hfind_some : ∀ p x, x ∈ tightDigraph.adj p →
-      ∃ e, (G.adj p).find? (pred p x) = some e := by
-    intro p x hx
-    obtain ⟨e0, he0, hother0, htight0⟩ := htight_arc p x hx
-    have hpred0 : pred p x e0 = true := by
-      simp only [pred, decide_eq_true_eq]
-      refine ⟨hother0, ?_⟩
-      cases hcp : zc.compOf p with
-      | none => simp [hcp] at htight0
-      | some cp =>
-        cases hcx : zc.compOf x with
-        | none => simp [hcp, hcx] at htight0
-        | some cx => simp [hcp, hcx] at htight0 ⊢; exact htight0
-    have hne : ((G.adj p).find? (pred p x)).isSome :=
-      List.find?_isSome.mpr ⟨e0, he0, hpred0⟩
-    exact Option.isSome_iff_exists.mp hne
-  refine ⟨hdistOrig, ?_⟩
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · -- root_none
-    change (match res.parent s with | none => none | some p => _) = none
-    rw [hparent_s]
-  · -- reachable_iff
-    intro x hxs
-    constructor
-    · intro hrx
-      have hrt : tightDigraph.Reachable s x := hreach_tight x hrx
-      have hps : (res.parent x).isSome := (hparent_reach x hxs).mpr hrt
-      obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp hps
-      have hpx : x ∈ tightDigraph.adj p := (hdepth0 x p hp).1
-      obtain ⟨e, he⟩ := hfind_some p x hpx
-      change (match res.parent x with
-        | none => none
-        | some p => match (G.adj p).find? (pred p x) with | none => none | some e => some (p, e)).isSome
-      simp only [hp, he]; rfl
-    · intro hsome
-      change (match res.parent x with
-        | none => none
-        | some p => match (G.adj p).find? (pred p x) with | none => none | some e => some (p, e)).isSome at hsome
-      cases hp : res.parent x with
-      | none => simp [hp] at hsome
-      | some p =>
-        have hps : (res.parent x).isSome := by simp [hp]
-        exact htight_reach_G x ((hparent_reach x hxs).mp hps)
-  · -- tight_parent
-    intro x p e hpe
-    change (match res.parent x with
-      | none => none
-      | some p => match (G.adj p).find? (pred p x) with | none => none | some e => some (p, e)) = some (p, e) at hpe
-    cases hp : res.parent x with
-    | none => simp [hp] at hpe
-    | some p' =>
-      simp only [hp] at hpe
-      cases hf : (G.adj p').find? (pred p' x) with
-      | none => simp [hf] at hpe
-      | some e' =>
-        simp only [hf, Option.some.injEq, Prod.mk.injEq] at hpe
-        obtain ⟨hp_eq, he_eq⟩ := hpe
-        subst hp_eq; subst he_eq
-        have he_mem : e' ∈ G.adj p' := List.mem_of_find?_eq_some hf
-        have he_pred : pred p' x e' = true := List.find?_some hf
-        simp only [pred, decide_eq_true_eq] at he_pred
-        obtain ⟨hother, hmatch⟩ := he_pred
-        have hstep : G.EdgeStep p' x e' := by
-          rw [← hother]
-          exact G.edgeStep_otherEnd ((G.adj_mem p' e').mp he_mem)
-        cases hcp : zc.compOf p' with
-        | none => simp [hcp] at hmatch
-        | some cp =>
-          cases hcx : zc.compOf x with
-          | none => simp [hcp, hcx] at hmatch
-          | some cx =>
-            simp only [hcp, hcx] at hmatch
-            have hrp : G.Reachable s p' := (zc.compOf_isSome_iff p').mp (by simp [hcp])
-            refine ⟨hstep, hrp, ?_⟩
-            rw [← hdistOrig p', ← hdistOrig x]
-            simp only [distOrig, hcp, hcx, ← WithTop.coe_add, WithTop.coe_eq_coe]
-            exact hmatch
-  · -- acyclic: shift depth0 so depth s = 0 while preserving strict inequality on parent edges!
-    refine ⟨fun v => if v = s then 0 else depth0 v + 1, by simp, ?_⟩
-    intro x p e hpe
-    change (match res.parent x with
-      | none => none
-      | some p => match (G.adj p).find? (pred p x) with | none => none | some e => some (p, e)) = some (p, e) at hpe
-    cases hp : res.parent x with
-    | none => simp [hp] at hpe
-    | some p' =>
-      simp only [hp] at hpe
-      cases hf : (G.adj p').find? (pred p' x) with
-      | none => simp [hf] at hpe
-      | some e' =>
-        simp only [hf, Option.some.injEq, Prod.mk.injEq] at hpe
-        obtain ⟨hp_eq, he_eq⟩ := hpe
-        subst hp_eq; subst he_eq
-        have hxs : x ≠ s := by
-          intro h; rw [h, hparent_s] at hp; cases hp
-        have hlt := (hdepth0 x p' hp).2
-        by_cases hps : p' = s
-        · simp [hps, hxs]
-        · simp [hps, hxs]; omega
+      have henone : parents.2 v = none := by
+        have h := hproject v
+        rw [hp] at h
+        cases he : parents.2 v with
+        | none => rfl
+        | some pe => rw [he] at h; cases h
+      by_cases hv : G.Reachable s v
+      · have hvs : v=s := by
+          by_contra hne
+          have h := (ht.reachable_iff v hne).mp hv
+          rw [henone] at h
+          cases h
+        subst v
+        have h0 := hd s (G.reachable_refl s)
+        rw [G.dist_self] at h0
+        exact WithTop.coe_inj.mp h0
+      · have hn : zc.compOf v = none := by
+          cases he : zc.compOf v with
+          | none => rfl
+          | some c =>
+            have hh := (zc.compOf_isSome_iff v).mp (by rw [he]; trivial)
+            exact False.elim (hv hh)
+        change (loadComponentLabels zc.compOf distC).val v = 0
+        rw [loadComponentLabels_val,hn]
+        rfl
+    | some p =>
+      have heq := hproject v
+      rw [hp] at heq
+      cases he : parents.2 v with
+      | none => rw [he] at heq; cases heq
+      | some pe =>
+        rw [he] at heq
+        have hpe : pe.1=p := Option.some.inj heq
+        have hweight : (readWeight v).val = G.w pe.2 := by
+          simp [readWeight,readRecoveredWeight,Comp.bind_val',Comp.emit_val,he]
+        rw [hweight,← hpe]
+        exact (hc.2.2.1 v pe.1 pe.2 he).2.symm
+  have hs : ∀ v, (sums v).2=labels v :=
+    buildRootValues_distance_correct parents.1.parent order readWeight readZeroRoot labels (by
+      intro v
+      cases hp : parents.1.parent v <;> simpa only [hp,readZeroRoot_val] using hrec v)
+  change (∀ v, (packComponentDistances zc.compOf sums).val v=G.dist s v) ∧ _
+  refine ⟨?_,ht⟩
+  intro v
+  rw [packComponentDistances_val]
+  cases he : zc.compOf v with
+  | none =>
+    simp only [Option.elim_none]
+    symm
+    rw [G.dist_eq_top_iff]
+    intro hv
+    have hh := (zc.compOf_isSome_iff v).mpr hv
+    rw [he] at hh
+    cases hh
+  | some c =>
+    simp only [Option.elim_some,hs v]
+    have hv : G.Reachable s v := (zc.compOf_isSome_iff v).mp (by rw [he]; trivial)
+    exact hd v hv
 
+/-- All scans and parent-first original-weight sums are charged explicitly. -/
 theorem restoreSSSPOutput_cost_le (G : Multigraph) (s : Fin G.n)
     (zc : ZeroContracted G s) (distC : Fin zc.Gc.n → ℝ) :
-    (restoreSSSPOutput G s zc distC).cost ≤ 12 * G.n + 20 * G.m + 4 := by
-  unfold restoreSSSPOutput
-  simp only [Comp.bind_cost', Comp.emitN_cost, Comp.pure_cost]
-  have hbfs := bfs_cost_le
-    ({ k := G.n
-       l := 2 * G.m
-       adj := fun x =>
-         match zc.compOf x with
-         | none => []
-         | some cx =>
-           (G.adj x).filterMap fun e =>
-             let y := G.otherEnd x e
-             match zc.compOf y with
-             | none => none
-             | some cy => if distC cx + G.w e = distC cy then some y else none
-       adj_sum_len := by
-         calc
-           (∑ x : Fin G.n, (match zc.compOf x with
-               | none => []
-               | some cx =>
-                 (G.adj x).filterMap fun e =>
-                   let y := G.otherEnd x e
-                   match zc.compOf y with
-                   | none => none
-                   | some cy => if distC cx + G.w e = distC cy then some y else none).length)
-               ≤ ∑ x : Fin G.n, (G.adj x).length := by
-                 apply Finset.sum_le_sum; intro x _
-                 cases zc.compOf x with
-                 | none => simp
-                 | some cx => exact List.length_filterMap_le _ _
-           _ ≤ 2 * G.m := G.adj_sum_len } : Digraph) s
-  dsimp only at hbfs
+    (restoreSSSPOutput G s zc distC).cost ≤ 100*G.n+100*G.m+10 := by
+  let labels := (loadComponentLabels zc.compOf distC).val
+  let parents := (buildTightParents G s labels).val
+  let rank := tightRecoveryRank G s labels
+  let order := (buildParentOrder parents.1.parent rank.val rank.property).val
+  let sums := (buildRootValues parents.1.parent order (readRecoveredWeight G parents.2) readZeroRoot).val
+  have hl:=loadComponentLabels_cost zc.compOf distC
+  have hp:=buildTightParents_cost G s labels
+  have ho:=buildParentOrder_cost parents.1.parent rank.val rank.property
+  have hs:=buildRootValues_cost parents.1.parent order (readRecoveredWeight G parents.2) readZeroRoot
+    2 1 (readRecoveredWeight_cost G parents.2) (by intro v; exact le_rfl)
+  have hd:=packComponentDistances_cost zc.compOf sums
+  change ((loadComponentLabels zc.compOf distC).trace ++ (buildTightParents G s labels).trace ++
+    (buildParentOrder parents.1.parent rank.val rank.property).trace ++
+    (buildRootValues parents.1.parent order (readRecoveredWeight G parents.2) readZeroRoot).trace ++
+    (packComponentDistances zc.compOf sums).trace).length ≤ _
+  simp only [List.length_append]
+  change (loadComponentLabels zc.compOf distC).cost+(buildTightParents G s labels).cost+
+    (buildParentOrder parents.1.parent rank.val rank.property).cost+
+    (buildRootValues parents.1.parent order (readRecoveredWeight G parents.2) readZeroRoot).cost+
+    (packComponentDistances zc.compOf sums).cost ≤ _
   omega
 
 end ZeroContraction
 
 end SSSP.Outer
-
